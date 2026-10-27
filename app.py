@@ -100,6 +100,10 @@ def page_scheduled():
 def page_factory():
     return front.render_factory()
 
+@app.get("/pepperstone")
+def page_pepperstone():
+    return front.render_pepperstone()
+
 @app.get("/api/factory/map")
 @rate_limit(max_requests=60, window=60)
 def api_factory_map():
@@ -148,6 +152,22 @@ def health():
         }
         if not running or stale:
             health["status"] = "degraded"
+
+    for inst in (1, 2):
+        try:
+            from monitor import read_accounts
+            acc = read_accounts().get(inst, {})
+            login = str(acc.get("login", ""))
+            server = str(acc.get("server", ""))
+            if login and server:
+                ap = config.access_point_for(server)
+                health["components"][f"access_point_{inst}"] = {
+                    "login": login,
+                    "server": server,
+                    "access_point": ap
+                }
+        except Exception:
+            pass
 
     sched = getattr(sys.modules[__name__], "_scheduler", None)
     health["components"]["scheduler"] = "running" if sched and sched.is_alive() else "stopped"

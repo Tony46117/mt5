@@ -119,6 +119,10 @@ SERVER_ACCESS_POINTS: dict[str, str] = {
                                     "mt5-ga-8.dcglobalfarm.com:21501"),
     "FxPro-MT5": os.getenv("MT5_AP_FXPRO_MT5",
                            "ecn-london.fxpro.com:443"),
+    "PepperstoneKE-MT5-Live01": os.getenv("MT5_AP_PEPPERSTONE_LIVE",
+                                          "mt5-1.pepperstone.com:443"),
+    "PepperstoneKE-MT5-Live02": os.getenv("MT5_AP_PEPPERSTONE_LIVE2",
+                                          "mt5-demo01.pepperstone.com:443"),
 }
 
 # Broker families whose server names are auto-resolved even when they are
@@ -131,6 +135,8 @@ BROKER_ACCESS_POINT_GUESSES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]
     (("FXPRO-MT5", "FXPRO.GLOBAL-MT5"),
      ("ecn-london.fxpro.com:443", "149.5.86.199:443",
       "195.88.176.132:443")),
+    (("PEPPERSTONE",),
+     ("mt5-1.pepperstone.com:443", "mt5-demo01.pepperstone.com:443")),
 )
 _AP_FILE_TTL_S = 5.0
 _SAVED_SERVERS_CACHE: tuple[float, tuple[int, int] | None,

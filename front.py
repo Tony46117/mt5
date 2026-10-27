@@ -882,12 +882,12 @@ DASHBOARD_TMPL = """<!doctype html>
 <div class="layout">
   <aside class="sidebar">
     <div class="sb-brand"><div class="logo"></div>MT5<b>//</b>TERM</div>
-    <div class="sb-sub">trading terminal</div>
-    <div class="sb-section">Workspace</div>
+    <div class="sb-sub">trading terminal</div>      <div class="sb-section">Workspace</div>
     <a class="sb-item on" href="/"><span class="ic">◈</span>Dashboard</a>
     <a class="sb-item" href="/panel"><span class="ic">▣</span>Trading Panel</a>
     <a class="sb-item" href="/scheduled"><span class="ic">◇</span>Scheduled Trades</a>
     <a class="sb-item" href="/factory"><span class="ic">◈</span>Factory</a>
+    <a class="sb-item" href="/pepperstone"><span class="ic">★</span>Pepperstone Accounts</a>
     <div class="sb-foot">SPOTDUMP EA · v2</div>
   </aside>
   <main class="main">
@@ -1052,6 +1052,7 @@ PANEL_TMPL = """<!doctype html>
     <a class="sb-item on" href="/panel"><span class="ic">▣</span>Trading Panel</a>
     <a class="sb-item" href="/scheduled"><span class="ic">◇</span>Scheduled Trades</a>
     <a class="sb-item" href="/factory"><span class="ic">◈</span>Factory</a>
+    <a class="sb-item" href="/pepperstone"><span class="ic">★</span>Pepperstone Accounts</a>
     <div class="sb-foot">SPOTDUMP EA · v2</div>
   </aside>
   <main class="main">
@@ -2523,6 +2524,7 @@ FACTORY_TMPL = """<!doctype html>
     <a class="sb-item" href="/panel"><span class="ic">\u25a3</span>Trading Panel</a>
     <a class="sb-item" href="/scheduled"><span class="ic">\u25c7</span>Scheduled Trades</a>
     <a class="sb-item on" href="/factory"><span class="ic">\u25c8</span>Factory</a>
+    <a class="sb-item" href="/pepperstone"><span class="ic">\u2605</span>Pepperstone Accounts</a>
     <div class="sb-foot">SPOTDUMP EA \u00b7 v2</div>
   </aside>
   <main class="main">
@@ -3244,3 +3246,49 @@ requestAnimationFrame(frame);
 
 def render_factory() -> str:
     return render_template_string(FACTORY_TMPL, css=CSS, js=FACTORY_JS)
+
+
+PEPPERSTONE_TMPL = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MT5 TERMINAL - PEPPERSTONE ACCOUNTS</title>
+<style>{{ css|safe }}</style></head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="sb-brand"><div class="logo"></div>MT5<b>//</b>TERM</div>
+    <div class="sb-sub">trading terminal</div>
+    <div class="sb-section">Workspace</div>
+    <a class="sb-item" href="/"><span class="ic">\u25c8</span>Dashboard</a>
+    <a class="sb-item" href="/panel"><span class="ic">\u25a3</span>Trading Panel</a>
+    <a class="sb-item" href="/scheduled"><span class="ic">\u25c7</span>Scheduled Trades</a>
+    <a class="sb-item" href="/factory"><span class="ic">\u25c8</span>Factory</a>
+    <a class="sb-item on" href="/pepperstone"><span class="ic">\u2605</span>Pepperstone Accounts</a>
+    <div class="sb-foot">SPOTDUMP EA · v2</div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">PEPPERSTONE ACCOUNTS</div>
+        <div class="page-sub">live broker access · two Pepperstone accounts</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="status-pill" id="sysPill"><span class="dot" id="sysdot"></span>
+        <span id="sysLbl"></span></div>
+      <div id="clock" class="mono"></div>
+    </header>
+    <div class="wrap">
+      <div class="grid accounts">
+        <section class="panel acc" id="acc1"></section>
+        <section class="panel acc" id="acc2"></section>
+      </div>
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+<script>{{ js|safe }}</script>
+</body></html>"""
+
+
+def render_pepperstone() -> str:
+    return render_template_string(PEPPERSTONE_TMPL, css=CSS, js=DASHBOARD_JS)
