@@ -1188,7 +1188,11 @@ PANEL_TMPL = """<!doctype html>
     <div class="news-plans" id="newsPlans"></div>
     <div class="news-foot">
       <button class="tbtn news-decline" onclick="newsDecline()">DECLINE</button>
-      <button class="tbtn news-trade" id="newsTradeBtn" onclick="newsTrade()">TRADE</button>
+      <button class="tbtn news-trade" id="newsTradeBtn" onclick="newsFmSide?newsFmTrade():newsTrade()">
+        TRADE</button>
+      <button class="tbtn news-fm" id="newsFmBtn" onclick="newsFmTrade()" disabled
+       title="FULL MARGIN: market entry on the chosen side 5 s before the release, flat 10 s later (closer always ON)">
+        FULL MARGIN</button>
     </div>
   </section>
 </div>
@@ -1881,9 +1885,11 @@ function newsTick(){
     else if(s>=3600)txt=Math.floor(s/3600)+'h '+Math.floor((s%3600)/60)+'m';
     else if(s>0)txt=s+'s';
     else txt='released '+(-s)+'s ago';
+    const st=e?e.status||'':'';
+    const isFullMargin=!!e&&!!st&&/full/i.test(st);
     cd.innerHTML=(s>0?'releases in <b>':'release <b>')+esc(txt)+
-      (s>0?'</b> · straddle arms T-5 s (':('</b> · '))+'SL 0.5 pips'+
-      (s>0?')':'')
+      (s>0?'</b> · ':'</b> · ')+(isFullMargin?'MARKET entry arms T-5 s (':'straddle arms T-5 s (')+
+      'SL 0.5 pips'+(s>0?')':')+('</b> · market entry : SL 0.5 pips'))
   }
   if(Date.now()-(NW.plansTs||0)>5000)newsLoadPlans()
 }
@@ -1901,8 +1907,7 @@ function newsDefaultSymbol(){
   const rows=NW.quotes[NW.acc]||[];
   const gold=rows.find(function(r){return /XAU|GOLD/i.test(r.symbol)});
   return (gold||rows[0]||{}).symbol||''
-}
-function newsControls(){
+}function newsControls(){
   const box=$id('newsControls');if(!box)return;
   const rows=NW.quotes[NW.acc]||[];
   const opts=rows.map(function(r){
@@ -1927,7 +1932,11 @@ function newsControls(){
     Number(NW.sel.sell||0)+'" oninput="newsPickSym()"></div>'+
    '<div class="fgroup"><label>Buy stops</label>'+
     '<input id="newsOrdBuy" type="number" step="1" min="0" max="50" value="'+
-    Number(NW.sel.buy||0)+'" oninput="newsPickSym()"></div>'
+    Number(NW.sel.buy||0)+'" oninput="newsPickSym()"></div>'+
+   '<div class="fgroup"><label>Full margin</label>'+
+    '<div class="seg">'+
+     '<button class="tbtn fm" id="newsFmBuy" onclick="newsFm("BUY")">BUY</button>'+
+     '<button class="tbtn fm" id="newsFmSell" onclick="newsFm("SELL")">SELL</button></div></div>'
 }
 function newsPickSym(){
   const s=$id('newsSym'),l=$id('newsLot'),so=$id('newsOrdSell'),bo=$id('newsOrdBuy');
@@ -1937,7 +1946,7 @@ function newsPickSym(){
   if(bo)NW.sel.buy=Math.max(0,Math.min(50,parseInt(bo.value,10)||0));
   newsPaintQuote()
 }
-function newsSetAcc(n){NW.acc=(+n===2)?2:1;NW.sel.symbol='';newsQuotes();newsPaintPlans()}
+function newsSetAcc(n){NW.acc=(+n===2)?2:1;NW.sel.symbol='';NW.fmSide='';newsQuotes();newsPaintPlans();newsPaintFm()}
 function newsPaintQuote(){
   const box=$id('newsQuote');if(!box)return;
   const rows=NW.quotes[NW.acc]||[];
@@ -1961,6 +1970,16 @@ function newsPaintQuote(){
     '<span class="chip">SL <b>0.5 pips</b></span>'+
     '<span class="chip">CLOSER <b>'+(NW.eventCloser?'T+5s':'off')+'</b></span>'+
     '<span class="mut" style="font-size:10px">'+esc(NW.qsrc||'')+'</span>'
+}
+function newsPaintFm(){
+  const b=NW.fmSide;
+  const buy=$id('newsFmBuy'),sell=$id('newsFmSell');
+  if(buy)buy.className='tbtn fm'+(b==='BUY'?' on':' off');
+  if(sell)sell.className='tbtn fm'+(b==='SELL'?' on':' off');
+}
+function newsFm(side){
+  NW.fmSide=(NW.fmSide===side)?'':side;
+  newsPaintFm()
 }
 async function newsTrade(){
   const e=newsEvent();
@@ -1986,11 +2005,40 @@ async function newsTrade(){
   }catch(err){toast('NEWS: '+err.message,false)}
   finally{NW.busy=false;if(btn)btn.disabled=false}
 }
+async function newsFmTrade(){
+  const e=newsEvent();
+  if(!e){toast('no event selected - slide to one first',false);return}
+  if(!NW.fmSide){toast('pick BUY or SELL full margin first',false);return}
+  if(NW.busy)return;
+  const rows=NW.quotes[NW.acc]||[];
+  if(!rows.some(function(r){return r.symbol===NW.sel.symbol})){
+    toast('pick an exact quote from the probed feed first',false);return}
+  NW.busy=true;
+  const btn=$id('newsTradeBtn');if(btn)btn.disabled=true;
+  try{
+    const j=await post('/api/fullmargin/plan',{account:NW.acc,symbol:NW.sel.symbol,
+      side:NW.fmSide,lot:parseFloat(NW.sel.lot),n:1,
+      event:{dt:e.dt,dt_ms:e.dt_ms,currency:e.currency,
+      impact:e.impact,title:e.title,forecast:e.forecast,previous:e.previous,
+      country:e.country}});
+    toast(j.detail||('FULL MARGIN '+NW.fmSide+' armed',true));
+    NW.fmSide='';newsPaintFm();newsLoadPlans()
+  }catch(err){toast('FULL MARGIN: '+err.message,false)}
+  finally{NW.busy=false;if(btn)btn.disabled=false}
+}
+
 async function newsLoadPlans(){
   if(!NW.open)return;
   NW.plansTs=Date.now();
-  try{const j=await api('/api/news/plans');NW.plans=j.plans||[];newsPaintPlans()}
-  catch(e){}
+  try{
+    const j1=await api('/api/news/plans');
+    const j2=await api('/api/fullmargin/plans');
+    NW.plans=((j1&&j1.plans)||(j2&&j2.plans)||[]).filter(function(p){
+      return String(p.account)===String(NW.acc)||
+        ['scheduled','arming','armed','closing'].indexOf(String(p.status))>=0;
+    });
+    newsPaintPlans()
+  }catch(e){}
 }
 function newsPaintPlans(){
   const box=$id('newsPlans');if(!box)return;
@@ -2000,7 +2048,8 @@ function newsPaintPlans(){
   });
   if(!rows.length){
     box.innerHTML='<span class="mut" style="font-size:10px">no news bracket '+
-      'armed - TRADE arms the selected release at T-5 s</span>';
+      'or full-margin plan armed - TRADE arms a straddle, FULL MARGIN arms a '+
+      'market entry, both at T-5 s with CLOSER always ON at T+5 s</span>';
     return
   }
   box.innerHTML=rows.map(function(p){
@@ -2008,13 +2057,17 @@ function newsPaintPlans(){
     const st=String(p.status||'');
     const bad=/fail|expired|cancel/.test(st);
     const ev=p.event||{};
+    const isFull=!!p.side&&/^BUY|SELL$/i.test(String(p.side));
+    const orders=isFull?p.orders:(p.buy_orders!=null?p.buy_orders:p.orders);
+    const sideTxt=isFull?(String(p.side||'').toUpperCase()+' x'):
+      ((p.buy_orders!=null?p.buy_orders:p.orders)+'B + '+
+       (p.sell_orders!=null?p.sell_orders:p.orders)+'S x');
     return '<div class="prow"><span class="st'+(bad?' bad':'')+'">'+esc(st)+
       '</span><span class="mono">'+esc(p.symbol)+'</span>'+
-      '<span class="mut">'+(p.buy_orders!=null?p.buy_orders:p.orders)+'B + '+
-      (p.sell_orders!=null?p.sell_orders:p.orders)+'S x'+
-      Number(p.lot).toFixed(2)+'</span>'+
+      '<span class="mut">'+sideTxt+Number(p.lot).toFixed(2)+'</span>'+
       '<span class="mut">'+esc(t.toLocaleTimeString('en-GB'))+'</span>'+
       (p.closer?'<span class="chip">CLOSER</span>':'')+
+      (isFull?'<span class="chip fm">FULL MARGIN</span>':'')+
       '<span class="mut" style="flex:1;min-width:110px;overflow:hidden;'+
       'text-overflow:ellipsis;white-space:nowrap">'+esc(ev.title||'')+'</span>'+
       '<button class="xbtn" data-plan="'+esc(p.id)+'">CANCEL</button></div>'
@@ -2024,8 +2077,10 @@ function newsPaintPlans(){
 }
 async function newsCancel(id){
   try{
-    const j=await post('/api/news/cancel',{id:String(id)});
-    toast(j.detail||('news plan #'+id+' cancelled'),true);
+    let j;
+    try{j=await post('/api/fullmargin/cancel',{id:String(id)})}
+    catch(e){j=await post('/api/news/cancel',{id:String(id)})}
+    toast(j&&j.detail?j.detail:('plan #'+id+' cancelled'),true);
     newsLoadPlans()
   }catch(e){toast(e.message,false)}
 }

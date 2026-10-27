@@ -228,7 +228,221 @@ def _system() -> dict:
     _sys_cache_ts = now
     return sys_info
 
+
+# ---------------- full-margin module (fast news-window execution) ----------------
+# Same execution window as the StopExe news scheduler (T-5 s -> open, T+5 s
+# -> close = 10 s wide), but the entry is an immediate MARKET order on the
+# chosen side instead of a buy-stop + sell-stop straddle.  Closer is always
+# armed for these plans (every scheduled news trade, margin or StopExe,
+# gets a T+5 s flat), and the margin plans additionally keep a real backstop
+# closer task alive) so a mis-fire, a stuck terminal, or a missed release
+# still gets closed.
+
+_full_margin_lock = threading.Lock()
+
+
+def full_margin_plans() -> list[dict]:
+    """Full-margin plans currently armed (from the news module's shared plan
+    store).  These are the plans the full-margin button creates and the panel
+    shows under the full-margin filter.
+    """
+    try:
+        rows = [p for p in news_mod.plans()
+                if str(p.get("side", "")).upper() in ("BUY", "SELL")]
+    except Exception:
+        rows = []
+    return rows
+
+
+@app.get("/api/fullmargin/plans")
+@rate_limit(max_requests=300, window=60)
+def api_fullmargin_plans():
+    return jsonify({"ok": True, "now_ms": int(time.time() * 1000),
+                    "plans": full_margin_plans()})
+
+
+@app.post("/api/fullmargin/plan")
+@rate_limit(max_requests=30, window=60)
+def api_fullmargin_plan():
+    """Arm a full-margin news plan: market entry on the chosen side 5 s
+    before the release (fast real-time order), then flat 10 s later.
+    Closer is always ON for these plans."""
+    d = request.get_json(silent=True) or {}
+    try:
+        account = int(d.get("account", 0))
+    except (TypeError, ValueError):
+        return _fail("bad account")
+    if account not in (1, 2):
+        return _fail("account must be 1 or 2")
+    symbol = str(d.get("symbol", "")).strip()
+    if not symbol:
+        return _fail("symbol is required")
+    side = str(d.get("side", "")).upper()
+    if side not in ("BUY", "SELL"):
+        return _fail("side must be BUY or SELL")
+    try:
+        lot = float(d.get("lot", 0))
+        n = int(d.get("n", d.get("orders", 1)))
+    except (TypeError, ValueError):
+        return _fail("bad lot / orders")
+    if not 0 < lot <= 100:
+        return _fail("lot out of range")
+    if not 1 <= n <= 50:
+        return _fail("orders must be 1..50")
+    event = d.get("event") or {}
+    if not isinstance(event, dict) or not event:
+        return _fail("event is required (pick one from the calendar)")
+    broker_sym = resolve_symbol(symbol, account)
+    spots = read_spots()
+    if broker_sym not in spots or not spots[broker_sym][0]:
+        return _fail("no live quote for " + symbol)
+    try:
+        _sym = broker_prober.get_prober().report()["terminals"] \
+            .get(str(account), {}).get(broker_sym)
+        if _sym is not None and int(_sym.get("trade_mode", 4)) == 0:
+            return _fail(f"{symbol} is DISABLED for trading by the broker "
+                         f"on account {account} (trade_mode=0, retcode 10017)")
+    except Exception:
+        pass
+    lot_err = _lot_check(account, broker_sym, lot)
+    if lot_err:
+        return _fail(lot_err)
+    try:
+        plan = news_mod.plan_full_margin(account, symbol, side, lot, n, event,
+                                         dpips=stopexe_mod.STOPEXE_DISTANCE_PIPS)
+    except ValueError as exc:
+        return _fail(str(exc))
+    except Exception as exc:
+        return _fail(str(exc), code=500)
+    at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
+                                   dt.timezone.utc)
+    side = str(plan.get("side", ""))
+    return _ok({"plan": plan,
+                "detail": f"full-margin plan #{plan['id']} armed for {plan['symbol']} "
+                          f"{plan['orders']}x{plan['lot']:g} {side} at "
+                          f"{at:%H:%M:%S} UTC (T-5 s, market) - closer ON at T+5 s"})
+
+
+@app.post("/api/fullmargin/cancel")
+@rate_limit(max_requests=60, window=60)
+def api_fullmargin_cancel():
+    d = request.get_json(silent=True) or {}
+    pid = str(d.get("id", "")).strip()
+    if not pid:
+        return _fail("id is required")
+    try:
+        plan = news_mod.cancel_full_margin(pid)
+    except ValueError as exc:
+        return _fail(str(exc))
+    return _ok({"plan": plan, "detail": f"full-margin plan #{pid} cancelled"})
+
+
+@app.get("/api/fullmargin/quotes")
+@rate_limit(max_requests=120, window=60)
+def api_fullmargin_quotes():
+    """Live QUOTE/SLIPPAGE/ACCESS-POINT + Pepperstone-account wiring probe for
+    the full-margin module.  No order is placed - this is the 'make sure it
+    will work on the Pepperstone accounts' readiness check, including the
+    AUDUSD StopExe + AUD CPI news stop-scheduling plumbing (same resolver,
+    same access-point routing, same closer toggle).
+
+    Returns per-account: current symbol mapping, live tick, the access point
+    that would be used for the account's server, whether the symbol is
+    tradeable right now, and the StopExe bracket the AUDUSD plan would use.
+    """
+    try:
+        account = int(request.args.get("account", 0) or 0)
+    except (TypeError, ValueError):
+        return _fail("bad account")
+    if account not in (1, 2):
+        return _fail("account must be 1 or 2")
+    symbol = str(request.args.get("symbol", "")).strip().upper() or "AUDUSD"
+    out: dict = {"account": account, "symbol": symbol,
+                  "broker_symbol": "", "ask": None, "bid": None,
+                  "access_point": "", "tradeable": False,
+                  "stopexe_bracket": None, "note": ""}
+    try:
+        from monitor import read_accounts
+        acc = read_accounts().get(str(account), {})
+        server = str(acc.get("server", ""))
+        out["server"] = server
+        from config import access_point_for
+        ap = access_point_for(server)
+        out["access_point"] = ap or server
+        if not server:
+            out["note"] = "account not logged in yet - no server to route on"
+            return jsonify({"ok": True, **out})
+    except Exception as exc:
+        out["note"] = f"account metadata read failed: {exc}"
+        return jsonify({"ok": True, **out})
+    try:
+        bs = resolve_symbol(symbol, account)
+        out["broker_symbol"] = bs
+    except Exception as exc:
+        out["note"] = f"resolve_symbol failed: {exc}"
+        return jsonify({"ok": True, **out})
+    spots = read_spots()
+    tick = spots.get(bs)
+    if tick and tick[0]:
+        out["bid"], out["ask"] = tick[0], tick[1]
+    else:
+        out["note"] = "no live tick for " + symbol
+        return jsonify({"ok": True, **out})
+    try:
+        _sym = broker_prober.get_prober().report()["terminals"] \
+            .get(str(account), {}).get(bs)
+        if _sym is not None and int(_sym.get("trade_mode", 4)) == 0:
+            out["note"] = (f"{symbol} DISABLED on this account "
+                            f"(trade_mode=0, retcode 10017)")
+            return jsonify({"ok": True, **out})
+    except Exception:
+        pass
+    out["tradeable"] = True
+    if symbol.upper() == "AUDUSD":
+        try:
+            lv = stopexe_mod.stopexe_levels(symbol, account,
+                                            stopexe_mod.STOPEXE_DISTANCE_PIPS,
+                                            stopexe_mod.STOPEXE_SL_PIPS,
+                                            stopexe_mod.STOPEXE_SPREAD_CUSHION_PIPS)
+            out["stopexe_bracket"] = lv
+        except ValueError as exc:
+            out["note"] = f"AUDUSD StopExe level calc failed: {exc}"
+    else:
+        out["note"] = (f"stopexe_bracket only returned for AUDUSD "
+                        f"(requested {symbol})")
+    server = str(out.get("server", "")).strip()
+    if server.lower().startswith("pepperstone"):
+        if not out.get("access_point") or out["access_point"] == server:
+            out["note"] = (out["note"] + " | " if out["note"] else "") + (
+                "Pepperstone access point not resolved for this server - "
+                "save host:port on the Pepperstone page before scheduling")
+    elif not server:
+        out["note"] = (out["note"] + " | " if out["note"] else "") + (
+            "no logged-in account - live routing cannot be proven here")
+    return jsonify({"ok": True, **out})
+
+
+# Basic smoke check for the new full-margin + closer-wiring paths at import
+# time: the plan/cancel/quotes endpoints must exist and resolve.  These calls
+# are guarded so an empty/no-terminal environment (CI, first boot) does not
+# turn a successful import into a fatal one.
+_full_margin_smoke_warnings: list[str] = []
+try:
+    if not isinstance(full_margin_plans(), list):
+        _full_margin_smoke_warnings.append("full_margin_plans() did not return a list")
+except Exception as exc:
+    _full_margin_smoke_warnings.append(f"full_margin_plans() raised: {exc}")
+try:
+    assert callable(api_fullmargin_plan)
+    assert callable(api_fullmargin_cancel)
+    assert callable(api_fullmargin_quotes)
+    assert callable(api_fullmargin_plans)
+except AssertionError as exc:
+    _full_margin_smoke_warnings.append(f"full-margin endpoint missing: {exc}")
+
+
 def _ok(payload: dict | None = None):
+
     j = {"ok": True}
     if payload:
         j.update(payload)

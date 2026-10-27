@@ -388,6 +388,7 @@ def _public(plan: dict) -> dict:
         "orders": plan["orders"],
         "buy_orders": plan.get("buy_orders", plan["orders"]),
         "sell_orders": plan.get("sell_orders", plan["orders"]),
+        "side": plan.get("side", ""),
         "closer": plan["closer"],
         "distance_pips": plan.get("distance_pips",
                                   stopexe.STOPEXE_DISTANCE_PIPS),
@@ -402,7 +403,7 @@ def _public(plan: dict) -> dict:
         "fired_ms": plan.get("fired_ms"),
         "closed_ms": plan.get("closed_ms"),
         "exec_ms": plan.get("exec_ms"),
-        "close_ms_taken": plan.get("close_taken_ms"),
+        "close_taken_ms": plan.get("close_taken_ms"),
         "buy_price": plan.get("buy_price"),
         "sell_price": plan.get("sell_price"),
         "buy_sl": plan.get("buy_sl"),
@@ -535,6 +536,61 @@ def _fire(pid: str) -> dict | None:
 
     with _plans_lock:
         _plans[pid]["status"] = "firing"
+
+    # Full-margin plans go out as an immediate MARKET order on the chosen
+    # side (one OrderSend per unit, same magic/comment convention as the
+    # manual /api/trade path), not as a StopExe straddle.  The timing is
+    # identical to the stop-news path - T-5 s entry, T+5 s flat - so the
+    # execution window is unchanged.
+    side = str(plan.get("side", ""))
+    if side in ("BUY", "SELL"):
+        try:
+            from executor import sender_for
+            sender = sender_for(int(plan["account"]))
+            t0 = time.perf_counter()
+            units = int(plan.get("orders", 1))
+            results: list[tuple[bool, str]] = []
+            order_ms = 0.0
+            for _ in range(units):
+                t1 = time.perf_counter()
+                ok, detail = sender.open_trade(
+                    plan["symbol"], side,
+                    float(plan["lot"]),
+                    magic=777003, comment="fullmargin",
+                    timeout=CONFIG.exec_timeout_seconds)
+                order_ms = max(order_ms, (time.perf_counter() - t1) * 1000.0)
+                results.append((ok, detail))
+                if not ok and "10027" in str(detail):
+                    break
+            ms = (time.perf_counter() - t0) * 1000.0
+            placed = [d for ok, d in results if ok]
+            if not placed:
+                reason = results[0][1] if results else "no ack"
+                _update(pid, status="failed",
+                        detail=f"FULLMARGIN rejected - {reason}")
+                return None
+            first = placed[0]
+            price = first.split("|")[0] if "|" in first else ""
+            ticket = first.split("|")[1] if "|" in first else ""
+            out = {
+                "detail": (f"FULLMARGIN {plan['symbol']} {plan['lot']:g} "
+                           f"{side} x{units} - {len(placed)}/{units} filled "
+                           f"@{price} (#{ticket})"),
+                "ms": ms,
+                "buy_price": price if side == "BUY" else "",
+                "sell_price": price if side == "SELL" else "",
+                "buy_sl": "", "sell_sl": "",
+                "tickets": [d.split("|")[1] for d in placed
+                             if "|" in d and d.split("|")[1]],
+            }
+            log.info(f"news plan {pid}: {out['detail']} [{ms} ms]")
+            return out
+        except Exception as exc:
+            _update(pid, status="failed",
+                    detail=f"FULLMARGIN rejected - {exc}")
+            return None
+
+    # StopExe-style straddle path (news StopExe scheduling).
     try:
         out = stopexe.place_stopexe_counts(
             int(plan["account"]), plan["symbol"], float(plan["lot"]),
@@ -646,6 +702,99 @@ def plan_event(account: int, symbol: str, lot: float, orders: int,
         _plans[pid] = plan
     _save()
     _arm(pid)
+    return _public(plan)
+
+
+def plan_full_margin(account: int, symbol: str, side: str, lot: float,
+                     n: int, event: dict,
+                     dpips: float = stopexe.STOPEXE_DISTANCE_PIPS) -> dict:
+    """Arm a full-margin news plan: market entry on `side` at T-5 s,
+
+    then flat at T+5 s.  Closer is always ON - the plan is created with
+    `closer=True` and is also backed by a real closer task so a missed
+    release still gets closed (same guarantee the stop-news scheduler now
+    has for every scheduled trade, margin or StopExe).
+
+    The entry is an immediate MARKET order, not a stop-order straddle, so
+    the whole execution window is still the same 10 s (T-5 .. T+5).
+    """
+    _load()
+    account = int(account)
+    if account not in (1, 2):
+        raise ValueError("account must be 1 or 2")
+    symbol = str(symbol or "").strip()
+    if not symbol:
+        raise ValueError("symbol is required")
+    side = str(side or "").upper()
+    if side not in ("BUY", "SELL"):
+        raise ValueError("side must be BUY or SELL")
+    lot = float(lot)
+    if not 0 < lot <= 100:
+        raise ValueError("lot out of range")
+    n = int(n)
+    if not 1 <= n <= 50:
+        raise ValueError("orders must be 1..50")
+    ms = _event_ms(event.get("dt_ms", event.get("dt")))
+    if ms is None:
+        raise ValueError("event needs a release time")
+    now = _now_ms()
+    if ms <= now - int(CLOSE_LAG_S * 1000):
+        raise ValueError("that release is already over - slide to the next one")
+    import stopexe
+    pid = uuid.uuid4().hex[:8]
+    plan = {
+        "id": pid,
+        "account": account,
+        "symbol": symbol,
+        "lot": lot,
+        "orders": n,
+        "buy_orders": n if side == "BUY" else 0,
+        "sell_orders": n if side == "SELL" else 0,
+        "side": side,
+        "closer": True,
+        "distance_pips": float(dpips),
+        "event_ms": ms,
+        "event": {
+            "dt": str(event.get("dt", "")),
+            "currency": str(event.get("currency", "")),
+            "impact": str(event.get("impact", "")),
+            "title": str(event.get("title", "")),
+            "forecast": str(event.get("forecast", "-")),
+            "previous": str(event.get("previous", "-")),
+            "country": str(event.get("country", "")),
+        },
+        "open_ms": ms - int(OPEN_LEAD_S * 1000),
+        "close_ms": ms + int(CLOSE_LAG_S * 1000),
+        "status": "scheduled",
+        "detail": "",
+        "created_ms": now,
+        "fired_ms": None,
+        "closed_ms": None,
+        "exec_ms": None,
+        "close_taken_ms": None,
+        "tickets": [],
+    }
+    with _plans_lock:
+        _plans[pid] = plan
+    _save()
+    _arm(pid)
+    return _public(plan)
+
+
+def cancel_full_margin(pid: str) -> dict:
+    """Cancel a full-margin plan that has not fired yet."""
+    with _plans_lock:
+        plan = _plans.get(str(pid))
+        if plan is None:
+            raise ValueError("no such full-margin plan")
+        status = plan.get("status", "scheduled")
+        if status in ("fired", "firing", "closing", "closed", "placed"):
+            raise ValueError(f"plan {pid} already {status} - nothing to cancel")
+        plan["status"] = "cancelled"
+    ev = _cancels.get(str(pid))
+    if ev is not None:
+        ev.set()
+    _save()
     return _public(plan)
 
 
