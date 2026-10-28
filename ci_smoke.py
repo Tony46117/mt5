@@ -41,7 +41,6 @@ PAGES = {
     "/panel": "MT5 TERMINAL - PANEL",
     "/scheduled": "MT5 TERMINAL - SCHEDULED TRADES",
     "/factory": "MT5 TERMINAL - FACTORY",
-    "/pepperstone": "MT5 TERMINAL - PEPPERSTONE ACCOUNTS",
 }
 
 # The trading panel is static HTML+JS, so what the desk gets is visible in

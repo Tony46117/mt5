@@ -101,10 +101,6 @@ def page_scheduled():
 def page_factory():
     return front.render_factory()
 
-@app.get("/pepperstone")
-def page_pepperstone():
-    return front.render_pepperstone()
-
 @app.get("/api/factory/map")
 @rate_limit(max_requests=60, window=60)
 def api_factory_map():
@@ -425,7 +421,7 @@ def api_fullmargin_quotes():
         if not out.get("access_point") or out["access_point"] == server:
             out["note"] = (out["note"] + " | " if out["note"] else "") + (
                 "Pepperstone access point not resolved for this server - "
-                "save host:port on the Pepperstone page before scheduling")
+                "save its host:port in access_points.env before scheduling")
     elif not server:
         out["note"] = (out["note"] + " | " if out["note"] else "") + (
             "no logged-in account - live routing cannot be proven here")
