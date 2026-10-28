@@ -335,7 +335,8 @@ def api_fullmargin_plan():
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
-    size = ("FULL MARGIN AUTO (max 5)" if plan["mode"] == "full_margin"
+    size = ("FULL MARGIN AUTO (max 5 + smaller top-ups)"
+            if plan["mode"] == "full_margin"
             else f"{plan['positions']}x{plan['lot']:g}")
     return _ok({"plan": plan,
                 "detail": f"full-margin plan #{plan['id']} armed for {plan['symbol']} "
@@ -711,12 +712,13 @@ def _factory_news_worker() -> None:
     except Exception as exc:
         err = str(exc)
     with _factory_state_lock:
+        if not err:
+            _factory_news["source"] = source
         if rows:
             _factory_news["events"] = rows
-            _factory_news["source"] = source
             _factory_news["error"] = ""
         else:
-            _factory_news["error"] = err or "feed returned no events"
+            _factory_news["error"] = err or source or "feed returned no events"
         _factory_news["ts"] = time.time()
         _factory_news["busy"] = False
 
@@ -894,7 +896,8 @@ def api_news_plan():
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
-    size = ("FULL MARGIN AUTO (max 5)" if plan["mode"] == "full_margin"
+    size = ("FULL MARGIN AUTO (max 5 + smaller top-ups)"
+            if plan["mode"] == "full_margin"
             else f"{plan['positions']}x{plan['lot']:g}")
     return _ok({"plan": plan,
                 "detail": f"news plan #{plan['id']} armed for {plan['symbol']} "

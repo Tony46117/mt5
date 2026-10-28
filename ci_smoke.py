@@ -162,17 +162,28 @@ def marketexe_defaults() -> None:
     assert est["positions"] == 5, est
     assert est["full_margin"]["positions"] == 5, est
     assert est["full_margin"]["lot"] == 0.19, est
+    # The margin the sizing leaves over (step rounding + safety factor)
+    # is sized into SMALLER positions that ride in the same batch.
+    assert est["full_margin"]["topup_lots"] == [0.01], est
+    assert est["full_margin"]["requested"] == 6, est
+    assert est["full_margin"]["margin_total"] + \
+        est["full_margin"]["topup_margin"] <= 1000.0, est
 
     funds["margin_free"] = 500.0
     small = marketexe.full_margin_sizing(1, "XAUUSDc", "BUY")
     assert small["positions"] == 5, small
     assert small["lot"] == 0.09, small
     assert small["margin_total"] <= 500.0, small
+    # The top-up never spends past the free margin either.
+    assert small["topup_positions"] == 3, small
+    assert small["margin_total"] + small["topup_margin"] <= 500.0, small
 
     funds["margin_free"] = 42.0
     small = marketexe.full_margin_sizing(1, "XAUUSDc", "BUY")
     assert small["positions"] == 4, small
     assert small["lot"] == 0.01, small
+    # Below one extra minimum-lot margin there is nothing to top up with.
+    assert small["topup_positions"] == 0, small
     funds["margin_free"] = 1000.0
 
     class FakeSender:
@@ -180,9 +191,11 @@ def marketexe_defaults() -> None:
             self.capacity = capacity
             self.opened = 0
             self.waves: list[int] = []
+            self.wave_lots: list[list[str]] = []
 
         def send_batch(self, *commands, timeout=None):
             self.waves.append(len(commands))
+            self.wave_lots.append([c[3] for c in commands])
             rows = []
             for _ in commands:
                 if self.opened < self.capacity:
@@ -200,7 +213,10 @@ def marketexe_defaults() -> None:
     assert out["requested"] == 5, out
     assert out["lot"] == 0.19, out
     assert out["not_enough_money"] is False, out
-    assert fake.waves == [5], fake.waves
+    # 5 sized + 1 smaller top-up, all in ONE concurrent batch.
+    assert fake.waves == [6], fake.waves
+    assert out["topup"]["requested"] == 1, out
+    assert out["total_opened"] == 5, out
 
     fake = FakeSender(capacity=3)
     executor.sender_for = lambda account: fake
@@ -208,7 +224,11 @@ def marketexe_defaults() -> None:
     assert out["opened"] == 3, out
     assert out["rejected"] == 2, out
     assert out["not_enough_money"] is True, out
-    assert fake.waves == [5], fake.waves
+    # A short basket leaves margin unspent: one more wave, SMALLER lots.
+    assert fake.waves[0] == 6, fake.waves
+    assert len(fake.waves) == 2, fake.waves
+    assert all(float(v) < 0.19 for v in fake.wave_lots[1]), fake.wave_lots
+    assert out["topup"]["opened"] == 0, out
 
     # A batch whose acks were lost but whose fills landed must report what
     # the broker book holds - 4 of 5 is a success path, not "nothing opened".
@@ -230,6 +250,8 @@ def marketexe_defaults() -> None:
     assert out["recovered"] == 4, out
     assert "4/5" in out["detail"], out
     assert "position book" in out["detail"], out
+    # The un-acked top-up is reported, not silently folded into the basket.
+    assert "top-up" in out["detail"], out
 
 
 def scheduler_flexibility_defaults() -> None:

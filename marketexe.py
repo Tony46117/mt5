@@ -10,9 +10,13 @@ flighted concurrently instead of one round trip per position.
 
 Full margin auto-sizes to at most five positions: it spends a small
 safety reserve of free margin, then chooses the largest step-aligned lot
-that still fits all of them.  One batch of at most five OPEN commands is
-sent (no open-until-rejected probing), so execution and the mandatory
-T+5 s close both stay well inside the ten-second news window.
+that still fits all of them.  Whatever that decision leaves over (step
+rounding, the safety factor, or a basket the broker partly refused) is
+spent on SMALLER positions in the same second: they are folded into the
+same concurrent batch, so a fully-utilised margin costs no extra round
+trip and no serial open-until-rejected probing.  One batch of at most
+ten OPEN commands is sent, so execution and the mandatory T+5 s close
+both stay well inside the ten-second news window.
 
 Nothing here waits for the whole basket.  A short fill is a success path:
 whatever the broker took is kept and reported, and an order whose ack was
@@ -40,6 +44,9 @@ MARKET_BATCH = 50
 # Full margin is deliberately capped: a handful of larger positions
 # executes and closes faster than a wall of minimum lots.
 FULL_MARGIN_MAX_POSITIONS = 5
+# The margin the sizing leaves unspent is spent on at most this many
+# SMALLER positions, added to the same concurrent batch.
+FULL_MARGIN_TOPUP_MAX = 5
 # Keep a little free margin for the price move between sizing and fill.
 FULL_MARGIN_SAFETY = 0.98
 MAX_POSITIONS = 500
@@ -260,6 +267,44 @@ def _floor_step(value: float, step: float) -> float:
     return max(0.0, round(n * float(step), 10))
 
 
+def _drain_lots(residual: float, per_lot: float, vmin: float, vmax: float,
+                step: float, cap: int) -> list[float]:
+    """Smaller step-aligned lots that spend `residual` margin.
+
+    At most `cap` positions, each at least the broker minimum and never
+    more than the step allows, split as evenly as the broker's step
+    permits.  The step-rounded dust is given back to as many of them as
+    still fit, so the leftover of the sizing decision is spent instead of
+    sitting in free margin.  Used both for the top-up that travels in the
+    first batch and for the second wave after a short basket.
+    """
+    if residual <= 0 or per_lot <= 0 or vmin <= 0 or cap <= 0:
+        return []
+    if step is None or step <= 0:
+        step = vmin
+    count = min(int(cap), int(math.floor(residual / (vmin * per_lot) + 1e-9)))
+    lot = 0.0
+    budget = float(residual)
+    while count > 0:
+        lot = _floor_step(budget / (count * per_lot), step)
+        if vmax > 0:
+            lot = min(lot, vmax)
+        if lot >= vmin - 1e-9:
+            break
+        count -= 1
+    if count <= 0 or lot <= 0:
+        return []
+    dust = max(0.0, budget - lot * per_lot * count)
+    lots = [round(lot, 10)] * count
+    # Hand the step-rounded dust back to as many positions as still fit.
+    extra = min(count, int(math.floor(dust / (step * per_lot) + 1e-9)))
+    bumped = round(lot + step, 10)
+    if extra > 0 and (vmax <= 0 or bumped <= vmax):
+        for i in range(extra):
+            lots[i] = bumped
+    return lots
+
+
 def full_margin_sizing(account: int, symbol: str, side: str,
                        funds: dict | None = None,
                        meta: dict | None = None,
@@ -312,6 +357,10 @@ def full_margin_sizing(account: int, symbol: str, side: str,
         "margin_per_position": 0.0,
         "margin_total": 0.0,
         "reserve": None,
+        "topup_lots": [],
+        "topup_positions": 0,
+        "topup_margin": 0.0,
+        "requested": 0,
     }
     if not out["known"] or per_lot <= 0 or vmin <= 0:
         return out
@@ -326,12 +375,20 @@ def full_margin_sizing(account: int, symbol: str, side: str,
     if lot < vmin - 1e-9:
         return out
     total = per_lot * lot * count
+    # What is left of the budget after the sized basket: spent on smaller
+    # positions in the same batch, never more than the budget itself.
+    topup = _drain_lots((budget - total) * reserve, per_lot, vmin, vmax, step,
+                        FULL_MARGIN_TOPUP_MAX)
     out.update({
         "positions": count,
         "lot": round(lot, 10),
         "margin_per_position": round(per_lot * lot, 2),
         "margin_total": round(total, 2),
         "reserve": round(free - total, 2),
+        "topup_lots": topup,
+        "topup_positions": len(topup),
+        "topup_margin": round(sum(topup) * per_lot, 2),
+        "requested": count + len(topup),
     })
     return out
 
@@ -437,19 +494,37 @@ def _reconcile(account: int, symbol: str, before: int | None, opened: int,
         time.sleep(0.05)
 
 
-def _wave(account: int, symbol: str, side: str, lot: float, count: int,
-          timeout: float) -> tuple[list, float]:
-    from executor import sender_for
+def _open_command(account: int, symbol: str, side: str,
+                  lot: float) -> tuple[str, ...]:
     from spot import resolve_symbol
-
     broker_sym = resolve_symbol(symbol, int(account))
     volume = f"{float(lot):.8f}".rstrip("0").rstrip(".") or "0"
-    command = ("OPEN", broker_sym, str(side).upper(), volume,
-               "0", "0", str(MARKET_MAGIC), MARKET_COMMENT)
+    return ("OPEN", broker_sym, str(side).upper(), volume,
+            "0", "0", str(MARKET_MAGIC), MARKET_COMMENT)
+
+
+def _wave_lots(account: int, symbol: str, side: str, lots, timeout: float
+               ) -> tuple[list, float]:
+    """One concurrent wave: every entry of `lots` is one OPEN command.
+
+    Every command file is written before the EA's next drain, so a mixed
+    basket (large full-margin positions plus smaller top-ups) reaches the
+    broker in the same tick - the extra positions cost no extra round
+    trip.
+    """
+    from executor import sender_for
+
+    commands = [_open_command(account, symbol, side, lot) for lot in lots]
     t0 = time.perf_counter()
-    results = list(sender_for(int(account)).send_batch(
-        *([command] * int(count)), timeout=timeout))
+    results = list(sender_for(int(account)).send_batch(*commands,
+                                                      timeout=timeout))
     return results, (time.perf_counter() - t0) * 1000.0
+
+
+def _wave(account: int, symbol: str, side: str, lot: float, count: int,
+          timeout: float) -> tuple[list, float]:
+    return _wave_lots(account, symbol, side, [float(lot)] * int(count),
+                      timeout)
 
 
 def _result_from(options: dict, results: list[tuple[bool, str]],
@@ -483,6 +558,23 @@ def _result_from(options: dict, results: list[tuple[bool, str]],
     return out
 
 
+def _topup_txt(out: dict) -> str:
+    top = out.get("topup") or {}
+    req, got = int(top.get("requested") or 0), int(top.get("opened") or 0)
+    if req <= 0:
+        return ""
+    sizes: list[str] = []
+    for raw in top.get("lots") or []:
+        txt = f"{float(raw):g}"
+        if txt not in sizes:
+            sizes.append(txt)
+    txt = " + ".join(sizes) if sizes else "smaller"
+    if got <= 0:
+        return f", smaller top-up {got}/{req} ({txt}) refused"
+    return (f" + {got} smaller top-up position{'' if got == 1 else 's'} "
+            f"at {txt} lot")
+
+
 def _detail(out: dict) -> str:
     side = out.get("side", "?")
     symbol = out.get("symbol", "?")
@@ -493,7 +585,8 @@ def _detail(out: dict) -> str:
             f"broker ack lost)" if out.get("recovered") else "")
     if mode == "full_margin":
         base = (f"FULL MARGIN {side} {symbol} - {opened}/"
-                f"{out.get('requested', 0)} position(s) opened at {lot:g} lot")
+                f"{out.get('requested', 0)} position(s) opened at {lot:g} lot"
+                + _topup_txt(out))
         reason = str(out.get("reason") or "")
         if reason == "filled":
             return base + f" (auto-sized, max {FULL_MARGIN_MAX_POSITIONS}){note}"
@@ -578,16 +671,70 @@ def place_market(account: int, symbol: str, side: str, lot: float,
     return out
 
 
+def _drain_wave(account: int, symbol: str, side: str, lots: list[float],
+                timeout: float, deadline: float | None,
+                cancel=None) -> dict:
+    """One extra concurrent wave of smaller lots.
+
+    Same batch mechanics as the first wave, bounded by the news deadline
+    and by `cancel`; a skipped or refused wave never disturbs what the
+    sized basket already reported.
+    """
+    out = {"requested": 0, "opened": 0, "rejected": 0, "lots": [],
+           "tickets": [], "errors": [], "ms": 0.0, "recovered": 0}
+    if not lots or (cancel is not None and cancel.is_set()):
+        return out
+    to = float(timeout)
+    if deadline is not None:
+        left = deadline - time.monotonic()
+        if left <= 0.05:
+            return out
+        to = max(0.5, min(to, left))
+    before = _book_count(int(account), symbol)
+    results, ms = _wave_lots(account, symbol, side, lots, to)
+    opened = 0
+    for ok, detail in results:
+        if ok:
+            opened += 1
+            parts = str(detail).split("|")
+            out["tickets"].append(parts[1] if len(parts) > 1 and parts[1]
+                                  else str(detail))
+        else:
+            out["errors"].append(str(detail))
+    if opened < len(lots) and _unreported(results) and before is not None:
+        budget = RECONCILE_TIMEOUT
+        if deadline is not None:
+            budget = max(0.0, min(budget, deadline - time.monotonic()))
+        checked = _reconcile(account, symbol, before, opened, len(lots),
+                             timeout=budget)
+        if checked > opened:
+            out["recovered"] = checked - opened
+            opened = checked
+    out.update({"requested": len(lots), "opened": opened,
+                "rejected": len(lots) - opened,
+                "lots": [round(l, 10) for l in lots],
+                "errors": out["errors"][:8], "ms": round(ms, 1)})
+    return out
+
+
 def place_full_margin(account: int, symbol: str, side: str, lot: float,
                       timeout: float = 20.0,
                       deadline: float | None = None,
                       cancel=None) -> dict:
     """Auto-size to at most five positions, then send one concurrent batch.
 
+    Whatever the sizing decision leaves unspent is added to that same
+    batch as SMALLER positions (at most `FULL_MARGIN_TOPUP_MAX` of them,
+    never larger than the sized lot), so the margin is fully utilised
+    with no extra round trip.  If the broker still takes less than the
+    plan - the usual outcome of a price move between sizing and fill -
+    one more wave of smaller lots follows, sized from what the broker
+    actually took and bounded by the news deadline.  This is not an
+    open-until-rejected loop: at most two waves are ever sent.
+
     The `lot` argument is accepted for call compatibility but is not used:
     sizing always comes from the current free margin and the broker's
-    margin rate.  No open-until-refused loop is run, so no avoidable
-    rejected orders and no long tail of small positions.
+    margin rate.
     """
     side = str(side).upper()
     if side not in ("BUY", "SELL"):
@@ -601,9 +748,17 @@ def place_full_margin(account: int, symbol: str, side: str, lot: float,
         raise ValueError("free margin unavailable - cannot auto-size")
     if count <= 0 or chosen <= 0:
         raise ValueError("not enough free margin for the broker minimum lot")
+    # The margin the sizing decision leaves over (step rounding plus the
+    # safety factor) is spent on SMALLER positions folded into the SAME
+    # batch: they reach the broker in the same tick, so a fully-spent
+    # margin costs no extra round trip and no extra second.
+    topup_lots = list(sizing.get("topup_lots") or [])
+    lots = [chosen] * count + topup_lots
     opts = {"account": int(account), "symbol": symbol,
             "broker_symbol": broker, "side": side, "lot": chosen,
             "mode": "full_margin", "requested": count,
+            "topup_requested": len(topup_lots),
+            "total_requested": len(lots),
             "margin_per_lot": sizing.get("margin_per_lot"),
             "margin_per_position": sizing.get("margin_per_position"),
             "margin_total": sizing.get("margin_total"),
@@ -629,18 +784,32 @@ def place_full_margin(account: int, symbol: str, side: str, lot: float,
                 wave_timeout = max(0.5, min(float(timeout), left))
         if not reason:
             before = _book_count(int(account), symbol)
-            results, elapsed = _wave(account, symbol, side, chosen, count,
-                                     wave_timeout)
+            results, elapsed = _wave_lots(account, symbol, side, lots,
+                                          wave_timeout)
+    top = {"requested": len(topup_lots), "opened": 0, "rejected": 0,
+           "lots": [round(l, 10) for l in topup_lots], "tickets": [],
+           "errors": [], "ms": round(elapsed, 1), "recovered": 0}
     if reason:
         out = dict(opts)
         out.update({"opened": 0, "rejected": 0, "tickets": [],
                     "errors": [], "ms": 0.0, "not_enough_money": False,
                     "reason": reason, "recovered": 0})
     else:
-        out = _result_from(opts, results, elapsed, count)
+        primary, tail = results[:count], results[count:]
+        out = _result_from(opts, primary, elapsed, count)
         out["reason"] = reason
         out["recovered"] = 0
-        if out["opened"] < count and _unreported(results) and before is not None:
+        for ok, detail in tail:
+            if ok:
+                parts = str(detail).split("|")
+                top["tickets"].append(parts[1] if len(parts) > 1
+                                      and parts[1] else str(detail))
+                top["opened"] += 1
+            else:
+                top["errors"].append(str(detail))
+        top["rejected"] = len(tail) - top["opened"]
+        acked = out["opened"] + top["opened"]
+        if acked < len(lots) and _unreported(results) and before is not None:
             # A sized batch is all-or-nothing in intent, but fills are
             # asynchronous: some acks can be missing while positions stand.
             # Count what the book holds so 4-of-5 (or a slow terminal) is a
@@ -648,11 +817,17 @@ def place_full_margin(account: int, symbol: str, side: str, lot: float,
             budget = RECONCILE_TIMEOUT
             if deadline is not None:
                 budget = max(0.0, min(budget, deadline - time.monotonic()))
-            checked = _reconcile(account, symbol, before, out["opened"], count,
+            checked = _reconcile(account, symbol, before, acked, len(lots),
                                  timeout=budget)
-            if checked > out["opened"]:
-                out["recovered"] = checked - out["opened"]
-                out["opened"] = checked
+            if checked > acked:
+                # Un-acked fills are credited to the sized basket first
+                # (that is the basket the report is about), the rest to the
+                # top-up.
+                give = min(checked - acked, count - out["opened"])
+                out["recovered"] = give
+                out["opened"] += give
+                top["opened"] += checked - acked - give
+                top["rejected"] = len(tail) - top["opened"]
         if out["opened"] < count:
             # A short basket is a normal outcome (margin moved between
             # sizing and fill, one leg refused).  Nothing here waits for all
@@ -661,7 +836,41 @@ def place_full_margin(account: int, symbol: str, side: str, lot: float,
                 else (out["errors"][0] if out["errors"] else "partial fill")
         elif count:
             out["reason"] = "filled"
+        # A short basket or a refused top-up leaves real margin unspent:
+        # spend it in one more concurrent wave of smaller positions while
+        # the deadline allows.  Same attempt, sized from what the broker
+        # actually took.
+        per_lot = float(sizing.get("margin_per_lot") or 0.0)
+        safety = float(sizing.get("safety") or FULL_MARGIN_SAFETY)
+        budget0 = float(sizing.get("free_margin") or 0.0) * safety
+        spent = out["opened"] * float(sizing.get("margin_per_position") or 0.0)
+        # Assume the biggest top-ups filled: a smaller leftover is never a
+        # bigger order than the broker will take.
+        spent += per_lot * sum(sorted(topup_lots, reverse=True)[:top["opened"]])
+        more = _drain_lots(max(0.0, budget0 - spent) * safety, per_lot,
+                           float(sizing.get("volume_min") or 0.0),
+                           float(sizing.get("volume_max") or 0.0),
+                           float(sizing.get("volume_step") or 0.0),
+                           FULL_MARGIN_TOPUP_MAX)
+        # Never re-send a size the broker has just seen: this pass exists
+        # to try something SMALLER, not to repeat a refused order.
+        attempted = {round(chosen, 10)} | {round(l, 10) for l in topup_lots}
+        more = [l for l in more if round(l, 10) not in attempted]
+        if more and (out["opened"] or top["opened"] or not _unreported(results)):
+            retry = _drain_wave(account, symbol, side, more, timeout,
+                                deadline, cancel)
+            top["requested"] += retry["requested"]
+            top["opened"] += retry["opened"]
+            top["rejected"] += retry["rejected"]
+            top["tickets"].extend(retry["tickets"])
+            top["errors"] = (top["errors"] + retry["errors"])[:8]
+            top["recovered"] += retry["recovered"]
+            top["lots"].extend(retry["lots"])
+            top["ms"] = round(float(top["ms"]) + float(retry["ms"]), 1)
+    out["total_opened"] = int(out.get("opened") or 0) + int(top["opened"])
+    out["tickets"] = list(out.get("tickets") or []) + list(top["tickets"])
+    out["topup"] = top
     out["detail"] = _detail(out)
-    if out["opened"] == 0 and out["errors"]:
+    if out["opened"] == 0 and top["opened"] == 0 and out["errors"]:
         raise ValueError(out["detail"])
     return out

@@ -8,7 +8,7 @@ ZERO-CONFIG QUICKSTART (fresh clone)::
 
 No keys, env vars, or manual pip steps. Missing wheels
 (pillow/numpy/requests/shapely) self-install, maps download once to
-~/.cache/forex_globe_maps, feed runs live with offline fallback.
+~/.cache/forex_globe_maps, feed runs live with a last-good cache fallback.
 
 Default when a display is available: opens a black HUD window with
 
@@ -42,8 +42,10 @@ the hovered country.  Rendering is numpy-vectorized.  Zoom 0.5x-5x via
 wheel / Z+ / Z- / 1:1 / double-click / +/- keys (hover stays exact).
 
 Live data comes from the ForexFactory-compatible feed
-(https://nfs.faireconomy.media/ff_calendar_{thisweek,nextweek}.json)
-with an offline fallback built from news/high_impact_events_calendar.csv.
+(https://nfs.faireconomy.media/ff_calendar_{thisweek,nextweek}.json).
+When the feed is unreachable the last good calendar cache is used; if
+there is no cache either, the feed reports unavailable instead of
+inventing events (the news panel arms trades from this feed).
 
 Terminal mode (original superfast ticker) is kept:
 
@@ -58,7 +60,6 @@ Terminal mode (original superfast ticker) is kept:
 from __future__ import annotations
 
 import argparse
-import csv
 import datetime as dt
 import json
 import math
@@ -254,7 +255,6 @@ FF_THIS = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 FF_NEXT = "https://nfs.faireconomy.media/ff_calendar_nextweek.json"
 CACHE = os.path.expanduser("~/.cache/forex_globe_calendar.json")
 HERE = os.path.dirname(os.path.abspath(__file__))
-LOCAL_CSV = os.path.join(HERE, "news", "high_impact_events_calendar.csv")
 
 
 # --- Google Maps API key handling (accurate globe centroids) ---
@@ -544,35 +544,9 @@ def fetch_ff_events(timeout: float = 12.0) -> tuple[list[dict], str]:
     cached = _load_cache()
     if cached:
         return cached, "CACHED feed (offline)"
-    return _offline_sample_events(), "OFFLINE sample from news/*.csv"
-
-
-def _offline_sample_events() -> list[dict]:
-    """Synthesize near-future demo events from the local CSV event names."""
-    pairs: list[tuple[str, str]] = []
-    try:
-        with open(LOCAL_CSV, newline="") as f:
-            for row in csv.DictReader(f):
-                if "High" in (row.get("Impact") or ""):
-                    cur = (row.get("Currency") or "").strip().upper()
-                    if cur in COUNTRIES:
-                        pairs.append((cur, (row.get("Event") or "").strip()))
-    except OSError:
-        pass
-    if not pairs:
-        pairs = [(c, "High Impact Release") for c in COUNTRIES]
-
-    uniq: list[tuple[str, str]] = list(dict.fromkeys(pairs))[:12]
-    now = dt.datetime.now(dt.timezone.utc)
-    offsets_min = [25, 55, 95, 150, 220, 300, 420, 560, 720, 900, 1200, 1500]
-    events = []
-    for (cur, title), mins in zip(uniq, offsets_min):
-        events.append({
-            "dt": now + dt.timedelta(minutes=mins),
-            "currency": cur, "impact": "High", "title": title or "Release",
-            "forecast": "-", "previous": "-",
-        })
-    return events
+    # No live feed and no cache: report unavailable.  Never synthesize
+    # events - the news panel arms real trades from this calendar.
+    return [], "OFFLINE: feed unavailable"
 
 
 def minutes_to(ev_dt: dt.datetime,

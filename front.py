@@ -1776,8 +1776,9 @@ refresh();setInterval(refresh,600);
    Earth borders (/api/news/map) and opens MARKET BUY or SELL positions
    5 s before the release (/api/news/plan).  Only one direction is allowed
    per account: either a fixed number of positions or FULL MARGIN, which
-   auto-sizes to at most five positions from exact broker margin.  CLOSER
-   is always on and verifies the account is flat 5 s after the release. */
+   auto-sizes to at most five positions from exact broker margin and
+   spends the leftover in the same batch as smaller top-ups.
+   CLOSER is always on and verifies the account is flat 5 s after the release. */
 let NW={open:false,acc:1,idx:0,high:true,events:[],map:{},pending:{},
         quotes:{},quotesTs:0,quotesLoading:false,
         sel:{symbol:'',lot:0.01,side:'BUY',mode:'orders',positions:1},
@@ -2016,8 +2017,7 @@ function newsDefaultSymbol(){
       'role="button" tabindex="0" onclick="newsSetMode(\\'full_margin\\')" '+
       'onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\')newsSetMode(\\'full_margin\\')">'+
       '<span class="so-top"><span class="so-dot"></span>FULL MARGIN</span>'+
-      '<span class="so-body"><span class="so-val" id="newsMax">'+newsMarginText()+'</span>'+
-       '<span class="so-sub">auto-sizes up to 5 positions · one batch</span></span></div>'+
+      '<span class="so-body"><span class="so-val" id="newsMax">'+newsMarginText()+'</span>'+        '<span class="so-sub">up to 5 positions · smaller top-ups in the same batch</span></span></div>'+
     '</div></div>'
 }
 function newsAutoLabel(){
@@ -2131,7 +2131,7 @@ function newsPaintTradeBtn(){
   b.textContent='TRADE '+NW.sel.side+' '+
     (fm?newsAutoLabel():('x'+Number(NW.sel.positions||1)));
   b.classList.toggle('fm',fm);
-  b.title=fm?'FULL MARGIN: auto-sizes up to 5 positions from exact margin, one batch, mandatory close at T+5 s'
+  b.title=fm?'FULL MARGIN: auto-sizes up to 5 positions from exact margin + smaller top-ups in the same batch, mandatory close at T+5 s'
     :'fixed position count: opens at T-5 s, mandatory close at T+5 s'
 }
 async function newsTrade(){

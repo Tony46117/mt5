@@ -8,8 +8,10 @@ Choosing an event and pressing TRADE opens market positions 5 s BEFORE the
 release - never stop orders, never limits.  Only one direction is allowed
 per account: choose BUY or SELL and either a fixed number of positions or
 FULL MARGIN.  Full margin auto-sizes to at most five positions from the
-broker's exact margin requirement; one concurrent batch is sent and there
-is no open-until-refused probing.
+broker's exact margin requirement and spends whatever that leaves over on
+smaller top-up positions in the SAME concurrent batch; if the broker
+takes less than planned, one more wave of smaller lots follows.  No
+open-until-refused probing.
 
 The closer is mandatory.  Every position on that account is closed 5 s
 AFTER the release and the close is verified against the position book,
