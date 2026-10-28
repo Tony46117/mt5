@@ -2520,6 +2520,33 @@ function renderKpis(){
    '<div class="kpi"><div class="k">'+c.k+'</div>'+
    '<div class="v '+(c.c||'')+'">'+c.v+'</div>'+
    '<div class="sub">'+(c.sub||'')+'</div></div>').join('')}
+/* Live full-margin preview for the schedule table (cached ~30 s).  The plan
+   itself re-sizes from free margin at T-5 s, so this is a forecast, not a
+   locked size - but it is the number the operator was shown when arming. */
+let NEWS_EST={},NEWS_EST_Q={};
+const NEWS_EST_TTL=30000;
+function newsEstKey(p){
+  return p.account+'|'+p.symbol+'|'+String(p.side||'BUY').toUpperCase()}
+function primeNewsEstimates(list){
+  const now=Date.now();
+  for(const p of list){
+    const k=newsEstKey(p);
+    if(NEWS_EST_Q[k])continue;
+    const had=NEWS_EST[k];
+    if(had&&now-had.ts<NEWS_EST_TTL)continue;
+    NEWS_EST_Q[k]=1;
+    api('/api/news/margin?account='+encodeURIComponent(p.account)+
+        '&symbol='+encodeURIComponent(p.symbol)+
+        '&side='+encodeURIComponent(String(p.side||'BUY').toUpperCase())+
+        '&lot=0.01')
+     .then(function(j){const f=(j&&j.full_margin)||{};
+       NEWS_EST[k]={lot:(f.known&&Number(f.lot)>0)?Number(f.lot):null,
+                    n:(f.known&&Number(f.positions)>0)?Number(f.positions):null,
+                    ts:Date.now()}})
+     .catch(function(){NEWS_EST[k]={lot:null,n:null,ts:Date.now()}})
+     .then(function(){delete NEWS_EST_Q[k];renderSched()})
+  }
+}
 function renderSched(){
   const cnt={ALL:(S||[]).length,ACTIVE:(S||[]).filter(s=>s.active).length,
    OFF:(S||[]).filter(s=>!s.active).length};
@@ -2528,11 +2555,18 @@ function renderSched(){
   if(FILTER==='ACTIVE')rows=rows.filter(s=>s.active);
   if(FILTER==='OFF')rows=rows.filter(s=>!s.active);
   rows=rows.slice().sort((a,b)=>String(a.next_fire||'').localeCompare(String(b.next_fire||'')));
+  /* FULL-MARGIN PLANS ARE SIZED AT T-5 s from live free margin; the lot stored
+     with the plan is only the 0.01 floor the API requires.  Printing that
+     floor in the lot column read like a contradiction next to the NEWS
+     panel's "5 x 0.08" preview, so show what the account would open now. */
+  primeNewsEstimates(NEWS_PLANS.filter(function(p){
+    return String(p.mode||'orders')==='full_margin'&&!p.fired_ms}));
   const newsRows=NEWS_PLANS.map(function(p){
    const full=String(p.mode||'orders')==='full_margin';
+   const est=(full&&!p.fired_ms)?NEWS_EST[newsEstKey(p)]:null;
    const autoN=(full&&p.fired_ms&&p.exec_positions!=null)
      ? (Math.max(0,Number(p.opened||0))+'/'+Number(p.exec_positions))
-     : 'AUTO ≤5';
+     : (est&&est.n!=null?String(est.n):'AUTO ≤5');
    return {
     id: 'news-'+p.id,
     news_id: String(p.id),
@@ -2540,7 +2574,8 @@ function renderSched(){
     account: p.account,
     pair: p.symbol,
     side: String(p.side||'BUY').toUpperCase(),
-    lot: (full&&p.exec_lot!=null)?p.exec_lot:p.lot,
+    auto: full,
+    lot: full?(p.exec_lot!=null?p.exec_lot:(est?est.lot:null)):p.lot,
     n_positions: full?autoN:(p.positions!=null?p.positions:p.orders),
     exec_h: '', exec_m: '', exec_s: '',
     close_h: '', close_m: '', close_s: '',
@@ -2566,7 +2601,8 @@ function renderSched(){
      ' <span class="cd" data-retry="'+s.id+'"></span></div>':'')+'</td><td>acc'+s.account+'</td>'+
     '<td class="mono">'+esc(s.pair)+'</td>'+
     '<td><span class="side '+esc(s.side)+'">'+esc(s.side)+'</span></td>'+
-    '<td class="num">'+fmt(s.lot,2)+'</td><td class="num">'+s.n_positions+'</td>'+
+    '<td class="num"'+(s.auto?' title="full margin - auto-sized at T-5 s from live free margin"':'')+'>'+
+     (s.auto&&s.lot==null?'AUTO':fmt(s.lot,2))+'</td><td class="num">'+s.n_positions+'</td>'+
     '<td class="mono">'+(s.exec_h?hhmmss(s.exec_h,s.exec_m,s.exec_s):'-')+'</td>'+
     '<td class="mono">'+(s.close_h?hhmmss(s.close_h,s.close_m,s.close_s):'-')+'</td>'+
     '<td class="mut" style="font-size:11px" data-fire="'+esc(String(s.next_fire||''))+'">'+(s.active?
