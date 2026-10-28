@@ -222,6 +222,46 @@ def prober_catalogue_defaults() -> None:
     assert 1 not in prober._data and 1 not in prober._upper
 
 
+def symbol_resolution_defaults() -> None:
+    """A cent catalogue must win over the shared live feed/other terminal."""
+    import config
+    import spot
+
+    cat = {
+        "XAUUSD": ["XAUUSD", "2", "1", "2", "0", "127", "0", "8",
+                   "0.01", "1000", "0.01", "34", "1", "1", "0.01", "0", "0"],
+        "XAUUSDc": ["XAUUSDc", "2", "1", "2", "4", "127", "0", "8",
+                    "0.01", "1000", "0.01", "34", "1", "1", "0.01",
+                    "4030", "4031"],
+        "XAUUSD247c": ["XAUUSD247c", "2", "1", "2", "4", "127", "0", "8",
+                       "0.01", "1000", "0.01", "34", "1", "1", "0.01",
+                       "4030", "4031"],
+        "USDCAD": ["USDCAD", "5", "1", "2", "0", "127", "0", "1",
+                   "0.01", "60", "0.01", "21", "100000", "71", "0.00001",
+                   "1.40616", "1.40637"],
+        "USDCADc.Z": ["USDCADc.Z", "5", "1", "2", "4", "127", "0", "1",
+                      "0.01", "1000", "0.01", "21", "1000", "0.71",
+                      "0.00001", "1.40616", "1.40637"],
+    }
+    saved = (spot.read_symbol_catalogue, spot._live_spots,
+             spot.detect_suffix, config.map_symbol)
+    spot.read_symbol_catalogue = lambda inst: {k: list(v) for k, v in cat.items()}
+    spot._live_spots = lambda: {"XAUUSD": ("4030", "4031", "ci"),
+                                "USDCAD": ("1.406", "1.407", "ci")}
+    spot.detect_suffix = lambda inst: ""
+    config.map_symbol = lambda symbol, inst: symbol
+    try:
+        assert spot.resolve_symbol("XAUUSD", 1) == "XAUUSDc"
+        assert spot.resolve_symbol("USDCAD", 1) == "USDCADc.Z"
+        assert spot.resolve_symbol("xauusd", 1) == "XAUUSDc"
+        assert spot.resolve_symbol("XAUUSDc", 1) == "XAUUSDc"
+        cat["XAUUSD"][4] = "4"
+        assert spot.resolve_symbol("XAUUSD", 1) == "XAUUSD"
+    finally:
+        (spot.read_symbol_catalogue, spot._live_spots,
+         spot.detect_suffix, config.map_symbol) = saved
+
+
 def port_free(host: str, port: int) -> bool:
     """True when nothing already listens on host:port.
 
@@ -351,6 +391,14 @@ def main() -> int:
                 print(f"FAIL {path:<11} <- HTTP {code} (expected ok=true)", file=sys.stderr)
             else:
                 print(f"OK   {path:<11} <- 200, ok=true")
+
+        try:
+            symbol_resolution_defaults()
+            print("OK   symbols   <- cent catalogue wins over shared feed "
+                  "(XAUUSDc / USDCADc.Z)")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"symbol resolution: {exc}")
+            print(f"FAIL symbols   <- {exc}", file=sys.stderr)
 
         try:
             stopexe_defaults()

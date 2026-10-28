@@ -312,6 +312,20 @@ def api_fullmargin_plan():
         lot_err = _lot_check(account, broker_sym, lot)
         if lot_err:
             return _fail(lot_err)
+    else:
+        try:
+            sizing = marketexe.full_margin_sizing(account, symbol, side)
+        except Exception as exc:
+            return _fail(f"full margin sizing failed: {exc}")
+        if (not sizing.get("known")
+                or int(sizing.get("positions") or 0) < 1
+                or float(sizing.get("lot") or 0.0) <= 0):
+            free = sizing.get("free_margin")
+            msg = "NO FIT: not enough free margin for the broker minimum lot"
+            if free is not None:
+                msg += (f" (free {free:g} "
+                        f"{sizing.get('currency', '') or 'account units'})")
+            return _fail(msg)
     try:
         plan = news_mod.plan_event(account, symbol, lot, side, mode,
                                    positions, event)
@@ -857,6 +871,20 @@ def api_news_plan():
         lot_err = _lot_check(account, broker_sym, lot)
         if lot_err:
             return _fail(lot_err)
+    else:
+        try:
+            sizing = marketexe.full_margin_sizing(account, symbol, side)
+        except Exception as exc:
+            return _fail(f"full margin sizing failed: {exc}")
+        if (not sizing.get("known")
+                or int(sizing.get("positions") or 0) < 1
+                or float(sizing.get("lot") or 0.0) <= 0):
+            free = sizing.get("free_margin")
+            msg = "NO FIT: not enough free margin for the broker minimum lot"
+            if free is not None:
+                msg += (f" (free {free:g} "
+                        f"{sizing.get('currency', '') or 'account units'})")
+            return _fail(msg)
     try:
         plan = news_mod.plan_event(account, symbol, lot, side, mode,
                                    positions, event)

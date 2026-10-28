@@ -280,17 +280,72 @@ def _detect_suffix_uncached(inst: int) -> str:
         return best
     return ""
 
+def _catalogue_tradeable(fields: list[str] | None) -> bool:
+    try:
+        return int(fields[4]) != 0
+    except (TypeError, ValueError, IndexError):
+        return True
+
+def _catalogue_quoted(fields: list[str] | None) -> bool:
+    try:
+        return float(fields[15]) > 0.0
+    except (TypeError, ValueError, IndexError):
+        return False
+
 def resolve_symbol(symbol: str, inst: int) -> str:
     """Broker-exact symbol for `symbol` on terminal `inst`.
 
-    Exact feed hit wins (case-insensitive fallback included), then the
-    configured/detected suffix, then a unique prefix variant - else the
-    input passes through untouched.  Use for every order path so live and
-    demo accounts trade under their own quote names with zero config.
+    The account's own catalogue is authoritative when it is available: a
+    cent account lists XAUUSDc / USDCADc.Z while the standard XAUUSD /
+    USDCAD names are absent or disabled, and the feed is shared across
+    terminals (so the standard demo symbol must not leak into a live cent
+    order).  Exact tradeable catalogue hit wins, then the configured /
+    detected suffix, then a tradeable prefix variant (cent variants first).
+    With no catalogue (startup / old EA) the live feed is used as before.
     """
     sym = str(symbol or "").strip()
     if not sym:
         return sym
+    try:
+        cat = read_symbol_catalogue(inst)
+    except Exception:
+        cat = {}
+    if cat:
+        upper = {str(k).upper(): k for k in cat}
+        try:
+            env_mapped = config.map_symbol(sym, inst)
+        except Exception:
+            env_mapped = sym
+        if env_mapped != sym:
+            hit = upper.get(str(env_mapped).upper())
+            if hit and _catalogue_tradeable(cat.get(hit)):
+                return hit
+        exact = upper.get(sym.upper())
+        if exact and _catalogue_tradeable(cat.get(exact)):
+            return exact
+        suffix = detect_suffix(inst)
+        if suffix:
+            hit = upper.get((sym + suffix).upper())
+            if hit and _catalogue_tradeable(cat.get(hit)):
+                return hit
+        up = sym.upper()
+        cands = [name for name in cat
+                 if name.upper().startswith(up) and len(name) > len(sym)
+                 and _catalogue_tradeable(cat.get(name))]
+        if cands:
+            def _score(name: str) -> tuple:
+                extra = name[len(sym):]
+                return (0 if _catalogue_quoted(cat.get(name)) else 1,
+                        0 if extra.lower().startswith("c") else 1,
+                        len(extra), name)
+            return min(cands, key=_score)
+        if exact:
+            return exact
+        if env_mapped != sym:
+            hit = upper.get(str(env_mapped).upper())
+            if hit:
+                return hit
+        return sym + suffix if suffix else sym
     try:
         live = _live_spots()
     except Exception:
@@ -1561,6 +1616,21 @@ def stop_terminal(inst: int = 1) -> bool:
     # falsely report success while the old process still holds the login).
     return not term_running(inst, max_age=0)
 
+_EA_OUTPUT_FILES = ("trades.csv", "spots.csv", "orders.csv",
+                    "candles.csv", "symbols.csv")
+
+
+def _clear_stale_ea_outputs(inst: int) -> None:
+    files = TERMINALS[inst]["dir"] / "MQL5" / "Files"
+    for name in _EA_OUTPUT_FILES:
+        try:
+            (files / name).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.debug(f"terminal {inst}: could not clear {name}: {exc}")
+
+
 def restart_terminal(inst: int = 1,
                      login_block: dict | None = None) -> bool:
     """Stop + relaunch terminal `inst` into its intended account.
@@ -1581,6 +1651,7 @@ def restart_terminal(inst: int = 1,
                       f"the stop - refusing to launch a rival instance that "
                       f"would no-op while the survivor keeps the old login")
             return False
+        _clear_stale_ea_outputs(inst)
         if not launch_terminal(inst, login_block=login_block,
                                allow_when_restarting=True):
             return False

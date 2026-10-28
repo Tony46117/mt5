@@ -463,7 +463,6 @@ bool SendDealWithFallback(MqlTradeRequest &req, MqlTradeResult &res)
 
 int OnInit()
   {
-    RefreshSymbols();
     Print("SpotDump: trade_allowed=", TerminalInfoInteger(TERMINAL_TRADE_ALLOWED),
           " mql_allowed=", MQLInfoInteger(MQL_TRADE_ALLOWED),
           " account_trade_allowed=", AccountInfoInteger(ACCOUNT_TRADE_ALLOWED),
@@ -481,11 +480,8 @@ int OnInit()
           " name=", AccountInfoString(ACCOUNT_NAME),
           " margin_mode=", AccountInfoInteger(ACCOUNT_MARGIN_MODE));
     EventSetMillisecondTimer(IntervalMs);
-    DumpSpots();
     DumpTrades();
     DumpOrders();
-    DumpCandles();
-    DumpSymbols();
     return(INIT_SUCCEEDED);
   }
 
@@ -502,9 +498,11 @@ void OnTick()
 void OnTimer()
   {
    ProcessExecIn();
+   DumpTrades();
 
    long now_min = (long)(TimeCurrent() / 60);
-   if(now_min != g_last_rescan_min)
+   if(StringLen(AccountInfoString(ACCOUNT_CURRENCY)) > 0 &&
+      now_min != g_last_rescan_min)
       RefreshSymbols();
 
    static uint s_last_spot_ms = 0;
@@ -526,14 +524,13 @@ void OnTimer()
       s_last_pos   = total;
       s_last_ord   = nords;
       s_since_dump = 0;
-      DumpTrades();
       DumpOrders();
      }
    else
       s_since_dump++;
 
-   // Full broker catalogue: once every SYMBOL_DUMP_SEC, plus once right
-   // after a login changes (handled by OnInit), so the prober always has
+   // Full broker catalogue: once every SYMBOL_DUMP_SEC, after the first
+   // authorized timer refreshes the symbol list, so the prober always has
    // the account's complete quote universe without a single exec round
    // trip.
    static uint s_last_cat_ms = 0;
