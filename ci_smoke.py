@@ -167,6 +167,19 @@ def marketexe_defaults() -> None:
     assert fake.waves == [50, 50], fake.waves
 
 
+def prober_catalogue_defaults() -> None:
+    """A full catalogue replaces the account's previous symbol universe."""
+    import broker_prober
+
+    prober = broker_prober.BrokerProber()
+    prober._store(1, {"EURUSD.Z": {"symbol": "EURUSD.Z", "trade_mode": 4}})
+    prober._replace(1, {"EURUSDc.Z": {"symbol": "EURUSDc.Z", "trade_mode": 4}})
+    assert set(prober._data[1]) == {"EURUSDc.Z"}, prober._data[1]
+    assert set(prober._upper[1]) == {"EURUSDC.Z"}, prober._upper[1]
+    prober._replace(1, {})
+    assert 1 not in prober._data and 1 not in prober._upper
+
+
 def port_free(host: str, port: int) -> bool:
     """True when nothing already listens on host:port.
 
@@ -312,6 +325,13 @@ def main() -> int:
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"marketexe defaults: {exc}")
             print(f"FAIL marketexe <- {exc}", file=sys.stderr)
+
+        try:
+            prober_catalogue_defaults()
+            print("OK   prober    <- full catalogue replaces old account symbols")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"prober catalogue: {exc}")
+            print(f"FAIL prober    <- {exc}", file=sys.stderr)
 
         if failures:
             print(f"\n{len(failures)} check(s) failed - app log tail:", file=sys.stderr)

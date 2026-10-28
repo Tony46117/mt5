@@ -308,6 +308,28 @@ class BrokerProber:
             self._last_pass[inst] = time.time()
             self._ok[inst] = True
 
+    def _replace(self, inst: int, data: dict[str, dict]) -> None:
+        """Make `data` the terminal's complete quote universe.
+
+        A full catalogue read describes the CURRENT account.  Merging it
+        into the previous snapshot kept the old broker's symbols forever
+        (e.g. a cent account still advertising standard EURUSD.Z names)
+        and made the news panel offer pairs the terminal cannot trade.
+        An empty read clears the snapshot too: stale symbols must never
+        survive an account switch or an unreadable catalogue.
+        """
+        with self._lock:
+            if data:
+                syms = {sym: info for sym, info in data.items()}
+                self._data[inst] = syms
+                self._upper[inst] = {str(sym).upper(): info
+                                     for sym, info in syms.items()}
+            else:
+                self._data.pop(inst, None)
+                self._upper.pop(inst, None)
+            self._last_pass[inst] = time.time()
+            self._ok[inst] = bool(data)
+
     def load_catalogue(self, inst: int) -> dict[str, dict]:
         """Prime the prober from the terminal's own full symbol catalogue.
 
@@ -324,7 +346,7 @@ class BrokerProber:
             info = parse_probe_fields(fields)
             if info:
                 out[info["symbol"]] = info
-        self._store(inst, out)
+        self._replace(inst, out)
         return out
 
     @staticmethod

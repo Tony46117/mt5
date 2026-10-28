@@ -1779,7 +1779,8 @@ refresh();setInterval(refresh,600);
    keeps opening until the broker says not enough money.  CLOSER is always
    on and verifies the account is flat 5 s after the release. */
 let NW={open:false,acc:1,idx:0,high:true,events:[],map:{},pending:{},
-        quotes:{},sel:{symbol:'',lot:0.01,side:'BUY',mode:'orders',positions:1},
+        quotes:{},quotesTs:0,quotesLoading:false,
+        sel:{symbol:'',lot:0.01,side:'BUY',mode:'orders',positions:1},
         plans:[],plansSig:'',busy:false,timer:null,plansTs:0,key:'',retry:null,
         margin:null,marginTimer:null};
 function newsEvent(){return NW.events[NW.idx]||null}
@@ -1935,15 +1936,21 @@ function newsTick(){
       '</b> · market '+esc(NW.sel.side)+' opens T-5 s · closer T+5 s';
     if(cd.dataset.line!==line){cd.innerHTML=line;cd.dataset.line=line}
   }
-  if(Date.now()-(NW.plansTs||0)>5000)newsLoadPlans()
+  if(Date.now()-(NW.plansTs||0)>5000)newsLoadPlans();
+  // The cent/ECN catalogue can arrive a few seconds after a switch; keep
+  // the datalist current instead of freezing the symbols from open time.
+  if(!NW.quotesLoading&&Date.now()-(NW.quotesTs||0)>15000)newsQuotes(true)
 }
-async function newsQuotes(){
+async function newsQuotes(keep){
+  if(NW.quotesLoading)return;
+  NW.quotesLoading=true;NW.quotesTs=Date.now();
   try{
     const j=await api('/api/news/quotes?account='+NW.acc);
     NW.quotes[NW.acc]=j.symbols||[];NW.qsrc=j.source||''
   }catch(e){NW.quotes[NW.acc]=[];NW.qsrc=''}
+  finally{NW.quotesLoading=false}
   const rows=NW.quotes[NW.acc]||[];
-  if(!NW.sel.symbol||!rows.some(function(r){return r.symbol===NW.sel.symbol}))
+  if(!NW.sel.symbol||(!keep&&!rows.some(function(r){return r.symbol===NW.sel.symbol})))
     NW.sel.symbol=newsDefaultSymbol();
   if($id('newsControls')&&$id('newsSym')){
     newsFillSymbols();newsPaintAcc();newsPaintMode();newsPaintSide()
@@ -1964,7 +1971,8 @@ function newsFillSymbols(){
 }
 function newsDefaultSymbol(){
   const rows=NW.quotes[NW.acc]||[];
-  const gold=rows.find(function(r){return /XAU|GOLD/i.test(r.symbol)});
+  const usd=rows.find(function(r){return /^XAUUSD(?:c(?:[.]|$)|[.]|$)/i.test(r.symbol)});
+  const gold=usd||rows.find(function(r){return /XAU|GOLD/i.test(r.symbol)});
   return (gold||rows[0]||{}).symbol||''
 }function newsControls(){
   const box=$id('newsControls');if(!box)return;

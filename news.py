@@ -318,7 +318,7 @@ def quotes(account: int) -> dict:
     syms: dict[str, dict] = {}
     probed_at = None
     try:
-        from broker_prober import get_prober
+        from broker_prober import get_prober, parse_probe_fields
         prober = get_prober()
         rep = prober.report()
         syms = rep.get("terminals", {}).get(str(account), {}) or {}
@@ -326,6 +326,21 @@ def quotes(account: int) -> dict:
     except Exception as exc:
         return {"account": account, "symbols": [], "source": "unavailable",
                 "error": str(exc), "probed_at": None}
+    # The prober merges gap PROBEs into its snapshot, so after an account
+    # switch it can still carry the previous broker's names.  The terminal's
+    # own catalogue is login/freshness-gated and describes exactly the
+    # current account (cent variants included) - prefer it for the panel.
+    try:
+        from spot import read_symbol_catalogue
+        current: dict[str, dict] = {}
+        for fields in read_symbol_catalogue(account).values():
+            info = parse_probe_fields(fields)
+            if info:
+                current[info["symbol"]] = info
+        if current:
+            syms = current
+    except Exception:
+        pass
     try:
         from spot import read_spots
         spots = read_spots()
