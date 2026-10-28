@@ -292,10 +292,9 @@ def resolve_symbol(symbol: str, inst: int) -> str:
     if not sym:
         return sym
     try:
-        spots = read_spots(max_age=5.0)
+        live = _live_spots()
     except Exception:
-        spots = {}
-    live = {s: q for s, q in spots.items() if q and q[0]}
+        live = {}
     if sym in live:
         return sym
     try:
@@ -325,7 +324,16 @@ def compiled_paths(inst: int | None = None) -> list[Path]:
         return [TERMINALS[inst]["dir"] / "MQL5" / "Experts" / "SpotDump.ex5"]
     return [root / "Experts" / "SpotDump.ex5" for root in data_roots()]
 
+# (monotonic_refresh_ts, spots)
 _SPOTS_CACHE: tuple[float, dict] | None = None
+# Derived map of QUOTED symbols only, rebuilt once per read_spots refresh.
+# resolve_symbol runs on every order path (up to ~5x per open/close) and used
+# to rebuild a 300-12000 entry dict of the whole feed on every call.
+_LIVE_SPOTS_CACHE: tuple[dict, dict[str, tuple[str, str, str]]] | None = None
+# Parsed rows per spots.csv, keyed on the file's (mtime_ns, size): the EA
+# rewrites the file every 50 ms, so an unchanged file is never re-parsed.
+_SPOTS_FILE_CACHE: dict[Path, tuple[tuple[int, int], list[tuple[str, str, str]]]] = {}
+_SPOTS_LOCK = threading.Lock()
 # (expiry_monotonic, mtime, size, header)
 #
 # The expiry MUST be compared against time.monotonic(), never against the
@@ -1691,46 +1699,103 @@ def _newest_text(paths: list[Path]) -> str | None:
     except OSError:
         return None
 
-def read_spots(max_age: float = 0.1) -> dict[str, tuple[str, str, str]]:
-    global _SPOTS_CACHE
-    now = time.monotonic()
-    if max_age > 0 and _SPOTS_CACHE and now - _SPOTS_CACHE[0] < max_age:
-        return _SPOTS_CACHE[1]
-    spots: dict[str, tuple[str, str, str]] = {}
-    files: list[Path] = []
-    for p in spots_csv_paths():
-        try:
-            if p.exists():
-                p.stat()
-                files.append(p)
-        except OSError:
-            continue
-    files.sort(key=lambda p: p.stat().st_mtime)
-    for p in files:
-        try:
-            raw = p.read_text(encoding="cp1252", errors="replace")
-        except OSError:
-            continue
-        for line in raw.splitlines():
-            parts = [q.strip() for q in line.split("\t")]
-            if len(parts) < 4:
-                s = line.strip()
-                for sym, rx in _NOTAB_RES.items():
-                    m = rx.match(s)
-                    if m:
-                        parts = [sym, m.group(1), m.group(2), m.group(3)]
-                        break
-                else:
-                    continue
-            try:
-                if float(parts[1]) > 0.0:
-                    spots[parts[0]] = (parts[1], parts[2], parts[3])
-            except ValueError:
+def _parse_spots_file(path: Path) -> list[tuple[str, str, str, str]]:
+    """Rows of one spots.csv as (symbol, bid, ask, stamp), file order.
+
+    Pure parsing, no caching: unchanged files are served from
+    _SPOTS_FILE_CACHE in read_spots()."""
+    raw = path.read_text(encoding="cp1252", errors="replace")
+    rows: list[tuple[str, str, str, str]] = []
+    for line in raw.splitlines():
+        parts = [q.strip() for q in line.split("\t")]
+        if len(parts) < 4:
+            s = line.strip()
+            for sym, rx in _NOTAB_RES.items():
+                m = rx.match(s)
+                if m:
+                    parts = [sym, m.group(1), m.group(2), m.group(3)]
+                    break
+            else:
                 continue
-    for s in PAIRS:
-        spots.setdefault(s, ("", "", ""))
-    _SPOTS_CACHE = (now, spots)
-    return spots
+        try:
+            if float(parts[1]) > 0.0:
+                rows.append((parts[0], parts[1], parts[2], parts[3]))
+        except ValueError:
+            continue
+    return rows
+
+
+def read_spots(max_age: float = 0.1) -> dict[str, tuple[str, str, str]]:
+    """Live quotes: {symbol: (bid, ask, stamp)} across every terminal tree.
+
+    The 0.1 s memo keeps the panel's poll off the disk, and each file is
+    parsed only when its (mtime_ns, size) moves - the previous code
+    re-read and re-split the whole feed on every refresh (several times a
+    second once the panel polls `/api/panel`), which held the GIL in the
+    same process that has to fire orders.  Later files still win, exactly
+    as before the cache, and only one thread repopulates at a time.
+    """
+    global _SPOTS_CACHE
+    cached = _SPOTS_CACHE
+    now = time.monotonic()
+    if max_age > 0 and cached and now - cached[0] < max_age:
+        return cached[1]
+    # A single writer: without the lock every waitress thread that passed
+    # the memo check would parse the same files again (thundering herd).
+    # max_age=0 callers (the order path wants the freshest quote) never
+    # queue behind a refresh in progress - they take what is on disk now.
+    if not _SPOTS_LOCK.acquire(blocking=max_age > 0):
+        return cached[1] if cached else {s: ("", "", "") for s in PAIRS}
+    try:
+        cached = _SPOTS_CACHE
+        now = time.monotonic()
+        if max_age > 0 and cached and now - cached[0] < max_age:
+            return cached[1]
+        files: list[tuple[float, Path, tuple[int, int]]] = []
+        for p in spots_csv_paths():
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            files.append((st.st_mtime, p, (st.st_mtime_ns, st.st_size)))
+        files.sort(key=lambda entry: entry[0])
+        spots: dict[str, tuple[str, str, str]] = {}
+        for _mtime, p, stamp in files:
+            entry = _SPOTS_FILE_CACHE.get(p)
+            if entry is not None and entry[0] == stamp:
+                rows = entry[1]
+            else:
+                try:
+                    rows = _parse_spots_file(p)
+                except OSError:
+                    continue
+                if len(_SPOTS_FILE_CACHE) > 64:
+                    _SPOTS_FILE_CACHE.clear()
+                _SPOTS_FILE_CACHE[p] = (stamp, rows)
+            for name, bid, ask, ts in rows:
+                spots[name] = (bid, ask, ts)
+        for s in PAIRS:
+            spots.setdefault(s, ("", "", ""))
+        _SPOTS_CACHE = (now, spots)
+        return spots
+    finally:
+        _SPOTS_LOCK.release()
+
+
+def _live_spots() -> dict[str, tuple[str, str, str]]:
+    """Quoted symbols only, derived once per read_spots refresh.
+
+    Keyed on the exact feed dict object (which stays alive in
+    _SPOTS_CACHE), so a new feed can never be served a stale derived map.
+    """
+    global _LIVE_SPOTS_CACHE
+    spots = read_spots(max_age=5.0)
+    cached = _LIVE_SPOTS_CACHE
+    if cached is not None and cached[0] is spots:
+        return cached[1]
+    live = {s: q for s, q in spots.items() if q and q[0]}
+    _LIVE_SPOTS_CACHE = (spots, live)
+    return live
 
 def read_pending_orders(inst: int) -> list[dict]:
     """Pending stop/limit orders on terminal `inst` (StopExe straddle, ORDER

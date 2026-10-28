@@ -92,6 +92,7 @@ shortcut (`setup`, `run`, `stop`, `docker`, `logs`, `shell`, `down`,
 | `bridge.py`     | Supervisor screen. Concurrent boot of both terminals, feed/watchdog auto-heal, hot account switching, antidetect scrubbing. |
 | `executor.py`   | The only way Python trades. `SendCommand` file protocol, batched concurrent orders, `FutureTradeScheduler` with CAS claims, fire-latency control, 500 ms retries. |
 | `app.py`        | Flask web panel (port 8000): manual trading buttons, pending-order ticket, schedule management, health endpoint. Also runs the scheduler. The app never places a trade on its own - orders only ever come from an explicit click or a schedule. |
+| `marketexe.py`  | Concurrent market-order waves and full-margin execution. The news trader uses it to open one direction per account (fixed count or until the broker returns "not enough money"), with no pending stops or limits. |
 | `close.py`      | Database-free concurrent close of all positions (one atomic `CLOSEALL` per terminal). |
 | `monitor.py`    | Dual-account live dashboard: open positions only, strict identity checks, no event log. |
 | `session.py`    | Obfuscated credential store (`session.json`), stat-validated on every read so account changes propagate live across all processes. |
@@ -315,16 +316,17 @@ paths and file ownership stay consistent.
   until the filter chip is toggled off, draws the release country from
   factory.py's Natural Earth borders (`/api/news/map`) and picks the pair
   from the broker probe's tradeable, live-quoted symbols
-  (`/api/news/quotes`). **TRADE** takes separate buy-stop and sell-stop
-  counts and arms them 5 s before the release, each leg carrying a
-  0.5-pip SL, widened automatically to the broker's stops/freeze minimum
-  and floored just beyond the live spread (equal counts use the atomic
-  StopExe straddle, unequal counts use one
-  PENDING batch); the **CLOSER** toggle (top right)
-  additionally closes every position on that account 5 s after the
-  release, so the whole execution window is 10 s. Plans survive a
-  restart (`news_plans.json`) and are re-armed on boot without firing
-  twice. **DECLINE** closes the panel.
+  (`/api/news/quotes`). **TRADE** opens plain **market** positions 5 s
+  before the release - no stop orders or limits. Pick one direction
+  (BUY or SELL; never both on one account) and either a fixed position
+  count or **FULL MARGIN**, which keeps opening the selected side until
+  the broker itself says not enough money (retcode 10019). The **CLOSER**
+  is always ON: every position on that account is closed 5 s after the
+  release and the close is verified against the position book, retrying
+  until the account is flat (a T-5 s -> T+5 s window, with the closer
+  allowed to keep retrying for a few seconds if a fill lands late).
+  Plans survive a restart (`news_plans.json`) and are re-armed on boot
+  without firing twice. **DECLINE** closes the panel.
 - CLI:
 
 ```bash

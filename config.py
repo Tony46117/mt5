@@ -183,7 +183,10 @@ def _guessed_access_points(server: str) -> list[str]:
     name = str(server or "").upper()
     out: list[str] = []
     for fragments, addresses in BROKER_ACCESS_POINT_GUESSES:
-        if any(frag in name for frag in fragments):
+        # Fragments are broker-family names; a one-character fragment would
+        # match almost every server (that is how HFMarketsKE-Demo2 ended up
+        # dialling Pepperstone's gateway) - never let one through.
+        if any(len(frag) > 2 and frag in name for frag in fragments):
             for address in addresses:
                 norm = normalize_access_point(address)
                 if norm and norm not in out:

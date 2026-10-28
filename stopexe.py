@@ -222,14 +222,14 @@ def stopexe_levels(symbol: str, account: int,
                 broker_sym, row = k, v
                 break
     if not row or not row[0]:
-        raise ValueError(f"no live quote for {symbol}")
+        raise ValueError(f"no live quote for {symbol} (resolved broker symbol: {broker_sym!r}; spot cache has no tick for it)")
     bid_s, ask_s, _ts = row
     try:
         bid, ask = float(bid_s), float(ask_s)
     except (TypeError, ValueError):
-        raise ValueError(f"no live quote for {symbol}")
+        raise ValueError(f"no live quote for {symbol} (broker symbol {broker_sym!r} quote unparseable)")
     if bid <= 0 or ask <= 0:
-        raise ValueError(f"no live quote for {symbol}")
+        raise ValueError(f"no live quote for {symbol} (broker symbol {broker_sym!r} has non-positive bid/ask)")
     digits = digits_for(broker_sym, bid_s)
     pip = pip_size(broker_sym, digits)
     tick = 10 ** (-digits)

@@ -7,8 +7,8 @@ from flask import render_template_string
 CSS = """
 :root{
   --bg:#04060a;--bg2:#070b12;
-  --panel:#090d14;--panel2:#0d1420;--panel3:#121a2a;
-  --line:#16202e;--line2:#223048;--line3:#31456b;
+  --panel:#0f1a29;--panel2:#162538;--panel3:#1d3150;
+  --line:#1c2b40;--line2:#263a54;--line3:#37527a;
   --txt:#e8eef7;--dim:#7d8ba0;--dim2:#556278;
   --blue:#4da6ff;--blue2:#2b7fd9;--blue3:#0d2240;
   --red:#ff5c5c;--red2:#b91c1c;--red3:#3a0d0d;
@@ -40,8 +40,7 @@ a{color:var(--blue);text-decoration:none}
 /* ---------- layout: sidebar + main ---------- */
 .layout{display:grid;grid-template-columns:216px 1fr;min-height:100vh}
 .sidebar{
-  background:linear-gradient(180deg,var(--panel2),var(--panel));
-  border-right:1px solid var(--line);
+  background:var(--panel);
   padding:18px 0 14px;display:flex;flex-direction:column;gap:2px;
   position:sticky;top:0;height:100vh;overflow-y:auto;
 }
@@ -57,10 +56,10 @@ a{color:var(--blue);text-decoration:none}
   text-transform:uppercase;padding:14px 18px 6px;font-weight:600}
 .sb-item{display:flex;align-items:center;gap:10px;margin:0 8px;padding:8px 10px;
   color:var(--dim);font-size:12.5px;border-radius:0px;cursor:pointer;
-  border:1px solid transparent;transition:all .12s}
+  background:transparent;transition:all .12s}
 .sb-item:hover{color:#fff;background:var(--panel3)}
 .sb-item.on{color:#fff;background:linear-gradient(90deg,var(--blue3),var(--panel3));
-  border-color:var(--line2);box-shadow:inset 0 0 24px rgba(77,166,255,.06)}
+  box-shadow:inset 0 0 24px rgba(77,166,255,.06)}
 .sb-item .ic{width:16px;text-align:center;font-size:13px;color:var(--blue)}
 .sb-item .badge{margin-left:auto;background:var(--blue3);color:var(--blue);
   font-size:10px;padding:1px 8px;border-radius:0px;font-weight:600;
@@ -72,13 +71,13 @@ a{color:var(--blue);text-decoration:none}
 /* ---------- main column ---------- */
 .main{min-width:0}
 .topbar{display:flex;align-items:center;gap:18px;padding:0 22px;height:56px;
-  background:rgba(11,15,12,.82);backdrop-filter:blur(8px);
-  border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30}
+  background:var(--panel);backdrop-filter:blur(8px);
+  position:sticky;top:0;z-index:30}
 .page-title{font-size:15px;font-weight:700;letter-spacing:3px;color:#fff}
 .page-sub{font-size:10.5px;color:var(--dim);letter-spacing:1px;margin-top:1px}
 .spacer{flex:1}
 .status-pill{display:flex;align-items:center;gap:8px;padding:6px 14px;
-  border:1px solid var(--line2);border-radius:0px;background:var(--panel2);
+  border-radius:0px;background:var(--panel3);
   font-size:10.5px;letter-spacing:1.8px;color:var(--dim);font-weight:600}
 .status-pill .dot{width:8px;height:8px;border-radius:0px;background:var(--blue);
   box-shadow:0 0 10px var(--blue);animation:pulse 2.4s infinite}
@@ -94,12 +93,10 @@ a{color:var(--blue);text-decoration:none}
 /* KPI cards */
 .kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(178px,1fr));
   gap:12px;margin-bottom:16px}
-.kpi{background:linear-gradient(160deg,var(--panel2),var(--panel));
-  border:1px solid var(--line);border-radius:0px;padding:14px 16px;
-  position:relative;overflow:hidden;transition:border-color .15s}
-.kpi:hover{border-color:var(--line3)}
-.kpi::before{content:"";position:absolute;top:0;left:0;right:0;height:1px;
-  background:linear-gradient(90deg,transparent,var(--blue),transparent);opacity:.4}
+.kpi{background:var(--panel2);
+  border-radius:0px;padding:14px 16px;
+  position:relative;overflow:hidden;transition:background .15s}
+.kpi:hover{background:var(--panel3)}
 .kpi .k{font-size:9.5px;letter-spacing:1.8px;color:var(--dim);text-transform:uppercase}
 .kpi .v{font-size:23px;font-weight:600;margin-top:7px;
   font-family:ui-monospace,Consolas,monospace;letter-spacing:-.5px;color:#fff}
@@ -114,12 +111,12 @@ a{color:var(--blue);text-decoration:none}
 .midclose{display:flex;align-items:center;justify-content:center;padding:6px 2px}
 .btn.big{padding:6px 12px;font-size:10px;font-weight:700;letter-spacing:.14em;
   line-height:1.2;background:linear-gradient(160deg,#2a0e0e,#180808);
-  border:1px solid #5a1a1a;color:#ffb4b4;border-radius:12px;white-space:nowrap;
+  border:0;color:#ffb4b4;border-radius:12px;white-space:nowrap;
   box-shadow:0 1px 6px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,92,92,.15);
   transition:transform .08s ease,box-shadow .08s ease,background .08s ease,
-  border-color .08s ease,color .08s ease;cursor:pointer}
-.btn.big:hover{border-color:#ff5c5c;color:#fff;
-  background:linear-gradient(160deg,#3a1212,#220a0a);
+  color .08s ease;cursor:pointer}
+.btn.big:hover{color:#fff;
+  background:linear-gradient(160deg,#4a1717,#260b0b);
   box-shadow:0 0 12px rgba(255,92,92,.28),inset 0 1px 0 rgba(255,92,92,.28);
   transform:translateY(-1px)}
 .btn.big:active{transform:scale(.94);
@@ -129,12 +126,12 @@ a{color:var(--blue);text-decoration:none}
 .btn.close-top{display:inline-flex;align-items:center;gap:6px;padding:6px 16px;
   font-size:11px;font-weight:700;letter-spacing:.12em;line-height:1.2;
   background:linear-gradient(160deg,#2a0e0e,#180808);
-  border:1px solid #5a1a1a;color:#ffb4b4;border-radius:9px;white-space:nowrap;
+  border:0;color:#ffb4b4;border-radius:9px;white-space:nowrap;
   box-shadow:0 1px 6px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,92,92,.15);
   transition:transform .08s ease,box-shadow .08s ease,background .08s ease,
-  border-color .08s ease,color .08s ease;cursor:pointer}
-.btn.close-top:hover{border-color:#ff5c5c;color:#fff;
-  background:linear-gradient(160deg,#3a1212,#220a0a);
+  color .08s ease;cursor:pointer}
+.btn.close-top:hover{color:#fff;
+  background:linear-gradient(160deg,#4a1717,#260b0b);
   box-shadow:0 0 12px rgba(255,92,92,.28),inset 0 1px 0 rgba(255,92,92,.28);
   transform:translateY(-1px)}
 .btn.close-top:active{transform:scale(.94);
@@ -146,7 +143,7 @@ a{color:var(--blue);text-decoration:none}
   gap:8px;padding:10px 30px;font-size:13px;font-weight:800;
   letter-spacing:.16em;line-height:1.2;
   background:linear-gradient(160deg,#ef4444,#b91c1c);
-  border:1px solid #ff5c5c;color:#fff;border-radius:10px;white-space:nowrap;
+  border:0;color:#fff;border-radius:10px;white-space:nowrap;
   cursor:pointer;box-shadow:0 0 18px rgba(255,92,92,.35),0 2px 10px rgba(0,0,0,.5);
   transition:transform .08s ease,box-shadow .08s ease,filter .08s ease}
 .btn.close-main:hover{filter:brightness(1.12);
@@ -158,12 +155,12 @@ a{color:var(--blue);text-decoration:none}
 /* small cool ORDER button (replaces the old full-width block) */
 .btn.order-mini{display:inline-flex;align-items:center;gap:6px;padding:5px 13px;
   font-size:10px;font-weight:700;letter-spacing:.14em;border-radius:11px;
-  background:linear-gradient(160deg,#0e1e33,#0a1220);border:1px solid #23456b;
+  background:linear-gradient(160deg,#0e1e33,#0a1220);border:0;
   color:#7db9ff;cursor:pointer;white-space:nowrap;
   box-shadow:0 1px 6px rgba(0,0,0,.4),inset 0 1px 0 rgba(77,166,255,.18);
-  transition:transform .08s ease,box-shadow .08s ease,border-color .08s ease,
-  color .08s ease;width:auto;max-width:230px}
-.btn.order-mini:hover{border-color:var(--blue);color:#fff;
+  transition:transform .08s ease,box-shadow .08s ease,color .08s ease;
+  width:auto;max-width:230px}
+.btn.order-mini:hover{background:linear-gradient(160deg,#123056,#0c1a2e);color:#fff;
   box-shadow:0 0 12px rgba(77,166,255,.32),inset 0 1px 0 rgba(77,166,255,.3);
   transform:translateY(-1px)}
 .btn.order-mini:active{transform:scale(.94)}
@@ -172,31 +169,30 @@ a{color:var(--blue);text-decoration:none}
 /* NEWS sits beside ORDER / SCHEDULE / STOPEXE and is deliberately a notch
    bigger: it opens the week-of-events panel, not a single order. */
 .btn.order-mini.news{padding:9px 24px;font-size:12px;letter-spacing:.18em;
-  border-radius:13px;border-color:#8a6d1f;color:#ffd479;
+  border-radius:13px;color:#ffd479;
   background:linear-gradient(160deg,#2a2109,#161005);
   box-shadow:0 1px 8px rgba(0,0,0,.45),0 0 14px rgba(255,196,77,.16),
   inset 0 1px 0 rgba(255,196,77,.25)}
-.btn.order-mini.news:hover{border-color:#ffc44d;color:#fff;
+.btn.order-mini.news:hover{background:linear-gradient(160deg,#3d300d,#1d1506);color:#fff;
   box-shadow:0 0 22px rgba(255,196,77,.4),inset 0 1px 0 rgba(255,196,77,.35)}
 .order-wrap{display:flex;justify-content:center;margin-top:10px}
 @media(max-width:1180px){.accounts{grid-template-columns:1fr}
   .accounts.mid{grid-template-columns:1fr}
   .midclose{padding:8px 0}
   .btn.big{padding:7px 14px;width:auto}}
-.panel{background:linear-gradient(180deg,var(--panel2),var(--panel));
-  border:1px solid var(--line);border-radius:0px;overflow:hidden;
+.panel{background:var(--panel2);
+  border-radius:0px;overflow:hidden;
   box-shadow:0 8px 30px rgba(0,0,0,.35)}
 .sect{display:flex;align-items:center;gap:10px;padding:9px 14px;
-  border-bottom:1px solid var(--line);border-top:1px solid var(--line);
-  background:rgba(18,26,42,.6)}
+  background:var(--panel3)}
 .sect h4{font-size:10px;letter-spacing:2px;color:var(--dim);
   text-transform:uppercase;font-weight:600}
 .sect h4::before{content:"◆ ";color:var(--blue);font-size:8px}
 .sect .right{margin-left:auto;display:flex;gap:6px;align-items:center}
 .body{padding:13px}
 .acc-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;
-  padding:12px 16px;border-bottom:1px solid var(--line);
-  background:linear-gradient(90deg,var(--blue3),transparent 70%)}
+  padding:12px 16px;
+  background:linear-gradient(90deg,var(--blue3),var(--panel3) 70%)}
 .acc-head .name{font-size:13px;font-weight:700;letter-spacing:2px;color:#fff}
 .acc-head .sub{color:var(--dim);font-size:11px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:0px;
@@ -206,7 +202,7 @@ a{color:var(--blue);text-decoration:none}
 
 /* chips */
 .chips{display:flex;flex-wrap:wrap;gap:6px}
-.chip{border:1px solid var(--line2);background:var(--panel3);
+.chip{background:var(--panel3);
   padding:3px 10px;font-size:10.5px;color:var(--dim);letter-spacing:.5px;
   border-radius:0px}
 .chip b{color:var(--blue);font-weight:600;margin-left:5px;
@@ -214,7 +210,7 @@ a{color:var(--blue);text-decoration:none}
 
 /* kv stat blocks */
 .kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:10px}
-.kv>div{background:var(--panel);border:1px solid var(--line);
+.kv>div{background:var(--panel3);
   border-radius:0px;padding:10px 12px}
 .k{font-size:9px;letter-spacing:1.7px;color:var(--dim);text-transform:uppercase}
 .v{font-size:18px;font-weight:600;margin-top:4px;
@@ -223,7 +219,7 @@ a{color:var(--blue);text-decoration:none}
 
 /* perf stats + bars */
 .statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px}
-.statgrid>div{background:var(--panel);border:1px solid var(--line);
+.statgrid>div{background:var(--panel3);
   border-radius:0px;padding:10px 12px}
 .bar{height:5px;background:var(--line);margin-top:7px;position:relative;
   border-radius:0px;overflow:hidden}
@@ -243,51 +239,50 @@ a{color:var(--blue);text-decoration:none}
   font-size:14px;font-weight:600;color:#fff}
 
 /* buttons + inputs */
-.btn{background:var(--panel3);border:1px solid var(--line2);color:var(--txt);
+.btn{background:var(--panel3);border:0;color:var(--txt);
   padding:7px 14px;font-size:11px;letter-spacing:1.2px;cursor:pointer;
   text-transform:uppercase;font-weight:600;border-radius:0px;transition:all .12s}
-.btn:hover{border-color:var(--blue);color:#fff;box-shadow:var(--glow)}
+.btn:hover{background:var(--blue3);color:#fff;box-shadow:var(--glow)}
 .btn:active{transform:translateY(1px)}
-.btn.blue{background:var(--blue3);border-color:var(--blue3);color:var(--blue)}
+.btn.blue{background:var(--blue3);color:var(--blue)}
 .btn.danger{color:#ffb4b4}
 .btn.mini{padding:3px 10px;font-size:10px;border-radius:7px}
 .tradebtns{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .tbtn{padding:13px 0;font-size:16px;font-weight:700;letter-spacing:2.5px;color:#fff;
-  cursor:pointer;border:1px solid transparent;border-radius:0px;transition:all .15s}
+  cursor:pointer;border:0;border-radius:0px;transition:all .15s}
 .tbtn:hover{filter:brightness(1.15);box-shadow:var(--glow-strong)}
 .tbtn:active{transform:translateY(1px)}
 .tbuy{background:linear-gradient(160deg,var(--blue2),var(--blue3));
-  border-color:var(--blue);box-shadow:0 0 22px rgba(77,166,255,.22)}
+  box-shadow:0 0 22px rgba(77,166,255,.22)}
 .tsell{background:linear-gradient(160deg,var(--red2),var(--red3));
-  border-color:var(--red);box-shadow:0 0 22px rgba(255,92,92,.15)}
+  box-shadow:0 0 22px rgba(255,92,92,.15)}
 /* MT5-style execution buttons: side label + live price (SELL=bid, BUY=ask) */
 .tbtn .lbl{display:block;font-size:11px;letter-spacing:2.5px;opacity:.92}
 .tbtn .px{display:block;margin-top:3px;font-size:15px;font-weight:600;
   letter-spacing:.5px;font-family:ui-monospace,Consolas,monospace}
-.tbtn.off,.tbtn.off:hover{background:#20242c;border-color:#3a4150;
+.tbtn.off,.tbtn.off:hover{background:#222b39;
   color:var(--dim);box-shadow:none;cursor:not-allowed;filter:none}
 .tbtn.off:active{transform:none}
-.lotrow{display:flex;gap:0;align-items:stretch;border-radius:0px;overflow:hidden}
-.lotrow button{width:38px;background:var(--panel3);border:1px solid var(--line2);
+.lotrow{display:flex;gap:2px;align-items:stretch;border-radius:0px;overflow:hidden}
+.lotrow button{width:38px;background:var(--panel3);border:0;
   color:#fff;font-size:16px;cursor:pointer}
-.lotrow button:hover{border-color:var(--blue);color:var(--blue)}
-.lotrow input{flex:1;background:var(--bg);border:1px solid var(--line2);
-  border-left:none;border-right:none;color:#fff;text-align:center;
+.lotrow button:hover{background:var(--blue3);color:var(--blue)}
+.lotrow input{flex:1;background:var(--panel);border:0;color:#fff;text-align:center;
   padding:8px 0;font-size:15px;font-family:ui-monospace,Consolas,monospace;outline:none}
 input[type=number]::-webkit-outer-spin-button,
 input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
-.lotrow input:focus{border-color:var(--blue)}
+.lotrow input:focus{background:var(--panel3)}
 .chiprow{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.lchip{border:1px solid var(--line2);background:var(--panel3);color:var(--dim);
+.lchip{background:var(--panel3);color:var(--dim);
   padding:3px 11px;font-size:11px;cursor:pointer;border-radius:0px;
   font-family:ui-monospace,Consolas,monospace}
-.lchip:hover,.lchip.on{border-color:var(--blue);color:var(--blue);
+.lchip:hover,.lchip.on{background:var(--blue3);color:var(--blue);
   box-shadow:var(--glow)}
-select,input[type=text],input[type=password]{background:var(--bg);
-  border:1px solid var(--line2);color:#fff;padding:7px 9px;font-size:12px;
+select,input[type=text],input[type=password]{background:var(--panel);
+  border:0;color:#fff;padding:7px 9px;font-size:12px;
   outline:none;width:100%;border-radius:0px}
 select:focus,input[type=text]:focus,input[type=password]:focus{
-  border-color:var(--blue);box-shadow:var(--glow)}
+  background:var(--panel3);box-shadow:var(--glow)}
 .frow{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:9px}
 .fgroup label{display:block;font-size:9px;letter-spacing:1.5px;
   color:var(--dim);text-transform:uppercase;margin-bottom:4px}
@@ -300,8 +295,8 @@ select:focus,input[type=text]:focus,input[type=password]:focus{
   z-index:100;display:none;
   align-items:center;justify-content:center}
 .modal-bg.open{display:flex}
-.modal{background:linear-gradient(180deg,var(--panel3),var(--panel));
-  border:1px solid var(--line3);border-radius:0px;
+.modal{background:var(--panel3);
+  border-radius:0px;
   width:min(600px,93vw);max-height:90vh;overflow-y:auto;padding:22px;
   box-shadow:var(--glow-strong),0 30px 80px rgba(0,0,0,.65)}
 .modal h3{font-size:13px;letter-spacing:2.5px;margin-bottom:16px;
@@ -316,32 +311,32 @@ select:focus,input[type=text]:focus,input[type=password]:focus{
 /* tables */
 table{width:100%;border-collapse:collapse;font-size:12px}
 th{color:var(--dim);font-size:9.5px;letter-spacing:1.5px;text-transform:uppercase;
-  text-align:left;padding:7px 12px;border-bottom:1px solid var(--line);
-  background:rgba(18,26,42,.6);white-space:nowrap}
-td{padding:6px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
-tr:hover td{background:var(--panel2)}
+  text-align:left;padding:7px 12px;background:var(--panel3);white-space:nowrap}
+td{padding:6px 12px;white-space:nowrap}
+tr:nth-child(even) td{background:var(--panel)}
+tr:hover td{background:var(--panel3)}
 td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
 .tblwrap{overflow-x:auto}
 .side{display:inline-block;padding:1px 9px;font-size:10px;font-weight:700;
   letter-spacing:1px;color:#fff;border-radius:0px}
 .side.BUY{background:var(--blue2);box-shadow:0 0 10px rgba(77,166,255,.35)}
 .side.SELL{background:var(--red2);box-shadow:0 0 10px rgba(255,92,92,.3)}
-.xbtn{background:none;border:1px solid var(--line2);color:var(--dim);
+.xbtn{background:var(--panel3);border:0;color:var(--dim);
   cursor:pointer;padding:1px 9px;font-size:10.5px;border-radius:0px}
-.xbtn:hover{border-color:var(--red);color:var(--red)}
+.xbtn:hover{background:var(--red3);color:var(--red)}
 
 /* toast */
 .toast{position:fixed;top:66px;right:20px;z-index:200;background:var(--panel3);
-  border:1px solid var(--line3);color:var(--txt);padding:10px 16px;font-size:12px;
+  border:0;color:var(--txt);padding:10px 16px;font-size:12px;
   max-width:420px;opacity:0;pointer-events:none;transition:opacity .15s;
   border-radius:0px;box-shadow:0 10px 40px rgba(0,0,0,.5)}
 .toast.show{opacity:1}
-.toast.ok{border-color:var(--blue);box-shadow:var(--glow-strong)}
-.toast.err{border-color:var(--red)}
+.toast.ok{background:var(--blue3);box-shadow:var(--glow-strong)}
+.toast.err{background:var(--red3)}
 
 /* chart */
-.chartbox{height:190px;border:1px solid var(--line);border-radius:0px;
-  background:var(--bg);overflow:hidden}
+.chartbox{height:190px;border-radius:0px;
+  background:var(--bg2);overflow:hidden}
 .chartbox svg{display:block;width:100%;height:100%}
 .legend{display:flex;gap:16px;font-size:10.5px;color:var(--dim);
   letter-spacing:1px;padding:7px 2px 0;flex-wrap:wrap}
@@ -372,34 +367,34 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
 .secthint b{color:var(--blue)}
 .cnt{margin-top:8px;font-size:11px;color:var(--blue2);font-variant-numeric:tabular-nums}
 .chip.filter{cursor:pointer;user-select:none;opacity:.55}
-.chip.filter.on{opacity:1;border-color:var(--blue);color:var(--blue);box-shadow:var(--glow)}
+.chip.filter.on{opacity:1;background:var(--blue3);color:var(--blue);box-shadow:var(--glow)}
 .chip.filter b{color:inherit}
 .dials .btn.mini{margin:26px 0 0 6px;font-weight:700;min-width:44px;
-  background:var(--blue3);color:var(--blue);border:1px solid var(--line3)}
+  background:var(--blue3);color:var(--blue)}
 /* ---------- symbol search (manual / order / schedule pickers) ---------- */
 .symsearch{margin-bottom:6px;position:relative}
-.symsearch input{background:var(--bg);border:1px solid var(--line2);
+.symsearch input{background:var(--panel);
   color:#fff;padding:6px 9px;font-size:12px;outline:none;width:100%;
-  border-radius:0px}
-.symsearch input:focus{border-color:var(--blue);box-shadow:var(--glow)}
+  border:0;border-radius:0px}
+.symsearch input:focus{background:var(--panel3);box-shadow:var(--glow)}
 .symsearch input::placeholder{color:var(--dim2)}
 /* ---------- StopExe straddle panel ---------- */
 .stex-live{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-.stex-spr{background:var(--bg);border:1px solid var(--line2);color:#fff;
+.stex-spr{background:var(--panel);color:#fff;
   padding:7px 9px;font-size:12px;outline:none;width:100%;border-radius:0px;
   font-family:ui-monospace,Consolas,monospace}
-.stex-spr:focus{border-color:var(--blue);box-shadow:var(--glow)}
+.stex-spr:focus{background:var(--panel3);box-shadow:var(--glow)}
 .stex-bracket{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}
-.stex-bracket>div{flex:1;min-width:140px;background:var(--panel);
-  border:1px solid var(--line);border-radius:0px;padding:8px 12px}
+.stex-bracket>div{flex:1;min-width:140px;background:var(--panel3);
+  border-radius:0px;padding:8px 12px}
 .stex-bracket .k{font-size:9px;letter-spacing:1.7px;color:var(--dim);
   text-transform:uppercase}
 .stex-bracket .v{font-size:16px;font-weight:600;margin-top:3px;
   font-family:ui-monospace,Consolas,monospace;color:#fff}
 .stex-bracket .v.buy{color:var(--blue)}
 .stex-bracket .v.sell{color:var(--red)}
-.symlist{max-height:168px;overflow-y:auto;border:1px solid var(--line2);
-  background:var(--bg);margin-top:6px;display:none}
+.symlist{max-height:168px;overflow-y:auto;
+  background:var(--panel);margin-top:6px;display:none}
 .symlist.open{display:block}
 .symlist .opt{display:flex;gap:8px;align-items:center;padding:6px 10px;
   font-size:12px;cursor:pointer;color:var(--txt)}
@@ -409,7 +404,7 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
 .symlist .opt .pr{margin-left:auto;color:var(--dim);font-size:11px;
   font-family:ui-monospace,Consolas,monospace}
 .tbtn.stex{background:linear-gradient(160deg,#7c3aed,#3b0764);
-  border-color:#a78bfa;box-shadow:0 0 22px rgba(167,139,250,.22);
+  box-shadow:0 0 22px rgba(167,139,250,.22);
   grid-column:span 2}
 .tbtn.stex:hover{filter:brightness(1.15);box-shadow:var(--glow-strong)}
 /* ---------- news panel (week of events, one release at a time) ---------- */
@@ -417,12 +412,11 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   justify-content:center;padding:18px;background:rgba(2,4,8,.84)}
 .news-bg.open{display:flex}
 .news-panel{width:min(1020px,96vw);max-height:94vh;overflow-y:auto;
-  background:linear-gradient(180deg,var(--panel3),var(--panel));
-  border:1px solid var(--line3);border-radius:0px;
+  background:var(--panel3);
+  border-radius:0px;
   box-shadow:var(--glow-strong),0 34px 90px rgba(0,0,0,.7)}
 .news-head{display:flex;align-items:center;gap:10px;padding:12px 16px;
-  border-bottom:1px solid var(--line);
-  background:linear-gradient(90deg,rgba(255,196,77,.10),transparent 70%)}
+  background:linear-gradient(90deg,rgba(255,196,77,.16),var(--panel2) 70%)}
 .news-head .title{font-size:13px;font-weight:700;letter-spacing:2.6px;
   color:#fff}
 .news-head .title::before{content:"◆ ";color:#ffc44d;font-size:9px}
@@ -431,35 +425,35 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   cursor:pointer;padding:0 4px}
 .news-x:hover{color:var(--red)}
 .news-closer{display:inline-flex;align-items:center;gap:9px;padding:6px 12px;
-  border:1px solid var(--line2);background:var(--panel);color:var(--dim);
+  border:0;background:var(--panel3);color:var(--dim);
   font-size:10px;font-weight:700;letter-spacing:1.5px;cursor:pointer;
   border-radius:0px;transition:all .12s}
 .news-closer .knob{position:relative;width:30px;height:13px;
-  border:1px solid var(--line3);background:var(--bg)}
+  background:var(--line3)}
 .news-closer .knob::after{content:"";position:absolute;top:1px;left:1px;
   width:11px;height:9px;background:var(--dim2);transition:left .12s ease}
-.news-closer:hover{border-color:#ffc44d;color:#ffd479}
-.news-closer.on{border-color:#ffc44d;color:#ffd479;box-shadow:var(--glow)}
-.news-closer.on .knob{border-color:#ffc44d}
+.news-closer:hover{background:var(--panel2);color:#ffd479}
+.news-closer.on{color:#ffd479;box-shadow:var(--glow)}
+.news-closer.on .knob{background:#8a6d1f}
 .news-closer.on .knob::after{left:16px;background:#ffc44d;
   box-shadow:0 0 8px rgba(255,196,77,.9)}
 .news-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;
-  padding:10px 16px;border-bottom:1px solid var(--line)}
+  padding:10px 16px;background:var(--panel2)}
 .news-bar .spacer{flex:1}
 .news-slide{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;
   gap:10px;padding:14px 16px;align-items:stretch}
-.news-nav{background:var(--panel);border:1px solid var(--line2);color:var(--blue);
+.news-nav{background:var(--panel3);color:var(--blue);
   font-size:20px;font-weight:700;line-height:1;cursor:pointer;
   border-radius:0px;transition:all .12s}
-.news-nav:hover{background:var(--blue3);border-color:var(--blue);
+.news-nav:hover{background:var(--blue3);
   box-shadow:var(--glow);color:#fff}
 .news-nav:active{transform:scale(.96)}
 .news-card{display:grid;grid-template-columns:158px minmax(0,1fr);gap:14px;
-  border:1px solid var(--line);background:var(--bg);padding:12px}
+  background:var(--panel2);padding:12px}
 @media(max-width:680px){.news-card{grid-template-columns:1fr}
   .news-slide{grid-template-columns:36px minmax(0,1fr) 36px}}
-.news-map{position:relative;height:152px;background:#04070c;
-  border:1px solid var(--line);display:flex;align-items:center;
+.news-map{position:relative;height:152px;background:#050a12;
+  display:flex;align-items:center;
   justify-content:center;overflow:hidden}
 .news-map svg{display:block;width:100%;height:100%}
 .news-map .ccy{position:absolute;top:6px;left:8px;font-size:9.5px;
@@ -487,14 +481,14 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   grid-template-columns:repeat(auto-fit,minmax(148px,1fr))}
 .news-controls .seg{display:flex;gap:5px}
 .news-controls .seg .btn{flex:1;padding:6px 0}
-.news-controls select,.news-controls input{width:100%;background:var(--bg);
-  border:1px solid var(--line2);color:#fff;padding:6px 8px;font-size:12px;
+.news-controls select,.news-controls input{width:100%;background:var(--panel);
+  border:0;color:#fff;padding:6px 8px;font-size:12px;
   outline:none;border-radius:0px;font-family:ui-monospace,Consolas,monospace}
 .news-quote{display:flex;gap:8px;flex-wrap:wrap;align-items:center;
   padding:0 16px 10px}
 .news-plans{padding:0 16px 10px;font-size:11px;color:var(--dim)}
 .news-plans .prow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;
-  border-top:1px solid var(--line);padding:5px 0}
+  background:var(--panel3);padding:5px 8px}
 .news-plans .prow .st{font-size:9.5px;letter-spacing:1.2px;
   padding:1px 7px;background:var(--panel3);color:var(--blue2);
   text-transform:uppercase}
@@ -502,27 +496,27 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
 .news-foot{display:grid;grid-template-columns:1fr 1fr;gap:10px;
   padding:0 16px 16px}
 .tbtn.news-trade{background:linear-gradient(160deg,#15803d,#064e2b);
-  border-color:#34d399;box-shadow:0 0 22px rgba(52,211,153,.22)}
+  box-shadow:0 0 22px rgba(52,211,153,.22)}
 .tbtn.news-decline{background:linear-gradient(160deg,#7f1d1d,#3f0d0d);
-  border-color:#f87171;box-shadow:0 0 22px rgba(248,113,113,.18)}
+  box-shadow:0 0 22px rgba(248,113,113,.18)}
 /* ---------- factory (top-level page below Scheduled Trades) ---------- */
 .factory-grid{display:grid;grid-template-columns:minmax(0,1fr) 318px;
   gap:14px;align-items:start}
 .factory-grid>section{min-width:0}
 @media(max-width:1180px){.factory-grid{grid-template-columns:1fr}}
 .clockbox{position:relative;height:206px;background:#000;
-  border-bottom:1px solid var(--line);overflow:hidden}
+  overflow:hidden}
 .clockbox canvas{display:block;width:100%;height:100%}
 .globebox{position:relative;height:min(62vh,620px);min-height:360px;
   background:#000;overflow:hidden;touch-action:none}
 .globebox canvas{display:block;width:100%;height:100%;cursor:grab}
 .globebox.dragging canvas{cursor:grabbing}
 .fhover{position:absolute;top:10px;left:50%;transform:translateX(-50%);
-  max-width:92%;padding:5px 12px;background:rgba(5,15,35,.9);
-  border:1px solid var(--line3);color:#9ec5ff;font-size:11px;
+  max-width:92%;padding:5px 12px;background:rgba(9,22,48,.96);
+  color:#9ec5ff;font-size:11px;
   letter-spacing:.6px;white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis;pointer-events:none;z-index:2}
-.fhover.hit{border-color:var(--blue)}
+.fhover.hit{background:var(--blue3)}
 .fcoord{position:absolute;bottom:8px;left:12px;color:#9ec5ff;
   font-family:ui-monospace,Consolas,monospace;font-size:10px;
   pointer-events:none;z-index:2}
@@ -539,8 +533,8 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
 .falert .mut{color:var(--dim)}
 .fctrl{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .fctrl .btn{padding:5px 10px;font-size:10px}
-.fctrl .btn.on{border-color:var(--blue);color:var(--blue);
-  background:var(--blue3);box-shadow:var(--glow)}
+.fctrl .btn.on{background:var(--blue3);color:var(--blue);
+  box-shadow:var(--glow)}
 .fhoverpanel{font-size:12px;color:#9ec5ff;line-height:1.6}
 .fhoverpanel .iso{color:var(--dim);font-size:10px;letter-spacing:1px}
 .flog td{font-size:11.5px}
@@ -1085,7 +1079,6 @@ PANEL_TMPL = """<!doctype html>
           <div class="right"><button class="btn mini blue" onclick="engToggleSave()">+ SAVE ACCOUNT</button></div></div>
         <div class="tblwrap" id="engSaved"><div class="empty">loading...</div></div>
         <div id="engSaveForm" style="display:none;margin-top:4px;
-          border-top:1px solid color-mix(in srgb,currentColor 12%,transparent);
           padding-top:10px">
           <div class="frow" style="margin-top:8px">
             <div class="fgroup" style="grid-column:span 2"><label>Account number</label>
@@ -1107,7 +1100,6 @@ PANEL_TMPL = """<!doctype html>
             account can be logged in later with one click (T1 / T2).</div>
         </div>
         <div id="engForm" style="display:none;margin-top:12px;
-          border-top:1px solid color-mix(in srgb,currentColor 12%,transparent);
           padding-top:10px">
           <div class="sect"><h4>Log in - Terminal <span id="engFormT">1</span></h4>
             <div class="right"><button class="btn mini" onclick="engCloseForm()">CANCEL</button></div></div>
@@ -1127,7 +1119,6 @@ PANEL_TMPL = """<!doctype html>
           </div>
         </div>
         <div id="engApForm" style="display:none;margin-top:12px;
-          border-top:1px solid color-mix(in srgb,currentColor 12%,transparent);
           padding-top:10px">
           <div class="sect"><h4>Access point for <span id="engApServer">-</span></h4>
             <div class="right"><button class="btn mini" onclick="engApClose()">CANCEL</button></div></div>
@@ -1160,10 +1151,10 @@ PANEL_TMPL = """<!doctype html>
       <div class="title">NEWS TRADER</div>
       <div class="sub" id="newsSrc">calendar</div>
       <div style="flex:1"></div>
-      <button class="news-closer" id="newsCloserBtn" aria-pressed="false"
+      <button class="news-closer on" id="newsCloserBtn" aria-pressed="true"
         onclick="newsToggleCloser()"
-        title="close every position on the account 5 s AFTER the release (10 s execution gap)">
-        <span class="knob"></span><span>CLOSER <b id="newsCloserLbl">OFF</b></span></button>
+        title="always ON for news trades - every position on the account is closed and verified flat 5 s AFTER the release">
+        <span class="knob"></span><span>CLOSER <b id="newsCloserLbl">ON</b></span></button>
       <button class="news-x" onclick="closeNews()" title="decline / close">✕</button>
     </div>
     <div class="news-bar">
@@ -1188,11 +1179,7 @@ PANEL_TMPL = """<!doctype html>
     <div class="news-plans" id="newsPlans"></div>
     <div class="news-foot">
       <button class="tbtn news-decline" onclick="newsDecline()">DECLINE</button>
-      <button class="tbtn news-trade" id="newsTradeBtn" onclick="newsFmSide?newsFmTrade():newsTrade()">
-        TRADE</button>
-      <button class="tbtn news-fm" id="newsFmBtn" onclick="newsFmTrade()" disabled
-       title="FULL MARGIN: market entry on the chosen side 5 s before the release, flat 10 s later (closer always ON)">
-        FULL MARGIN</button>
+      <button class="tbtn news-trade" id="newsTradeBtn" onclick="newsTrade()">TRADE</button>
     </div>
   </section>
 </div>
@@ -1270,7 +1257,7 @@ function buildPanel(n){
    '<button class="btn order-mini" onclick="asmrPop(this);openSchedModal('+n+')">◇ SCHEDULE</button>'+
    '<button class="btn order-mini" onclick="asmrPop(this);stexJump('+n+')">STOPEXE ↓</button>'+
    '<button class="btn order-mini news" id="newsBtn'+n+'" onclick="asmrPop(this);openNews('+n+')"'+
-   ' title="upcoming news - slide the week, arm a straddle 5 s before the release">◈ NEWS</button></div>'+
+   ' title="upcoming news - slide the week, open market BUY/SELL or full margin 5 s before the release">◈ NEWS</button></div>'+
   '</div>'+
   '<div class="sect"><h4>StopExe · straddle stops</h4>'+
    '<div class="right"><span class="chip">BRACKET <b id="stexbr'+n+'">±0.5 pips</b></span></div></div>'+
@@ -1686,7 +1673,7 @@ function updAcc(n){const a=(P.accounts||{})[n]||{};
  $id('mgl'+n).textContent=num(a.margin_level)>0?fmt(a.margin_level,1)+'%':'-';
  $id('lev'+n).textContent=syncing?'syncing...':(a.leverage||'-');
  const sp=a.spreads||{};
- $id('spread'+n).innerHTML=(syncing?'<span class="chip" style="border-color:var(--yellow);color:var(--yellow)">SYNC <b>PENDING</b></span>':'')+['EURUSD','GBPUSD','XAUUSD']
+ $id('spread'+n).innerHTML=(syncing?'<span class="chip" style="background:var(--yellow);color:#1a1300">SYNC <b>PENDING</b></span>':'')+['EURUSD','GBPUSD','XAUUSD']
   .filter(k=>sp[k]!=null)
   .map(k=>'<span class="chip">'+k+' <b>'+fmt(sp[k],0)+' pts</b></span>').join('')+
   '<span class="chip">FEED <b>'+(a.live?'LIVE':'STALE')+'</b></span>';
@@ -1737,16 +1724,20 @@ refresh();setInterval(refresh,600);
 /* ---------- NEWS module ----------
    Slides the coming week of releases (factory's ForexFactory feed via
    /api/news/events), draws the event's country from factory's Natural
-   Earth borders (/api/news/map) and arms a StopExe straddle 5 s before
-   the release (/api/news/plan).  With CLOSER on, the account is closed
-   through close.py's fast path 5 s after the release - a 10 s window. */
-let NW={open:false,acc:1,idx:0,high:true,closer:false,events:[],map:{},
-        pending:{},quotes:{},sel:{symbol:'',lot:0.01,buy:1,sell:1},plans:[],
-        busy:false,timer:null,plansTs:0,key:'',retry:null,eventCloser:false};
+   Earth borders (/api/news/map) and opens MARKET BUY or SELL positions
+   5 s before the release (/api/news/plan).  Only one direction is allowed
+   per account: either a fixed number of positions or FULL MARGIN, which
+   keeps opening until the broker says not enough money.  CLOSER is always
+   on and verifies the account is flat 5 s after the release. */
+let NW={open:false,acc:1,idx:0,high:true,events:[],map:{},pending:{},
+        quotes:{},sel:{symbol:'',lot:0.01,side:'BUY',mode:'orders',positions:1},
+        plans:[],busy:false,timer:null,plansTs:0,key:'',retry:null,margin:null,
+        marginTimer:null};
 function newsEvent(){return NW.events[NW.idx]||null}
 function newsKey(e){return String(e.dt_ms)+'|'+String(e.title)}
 async function openNews(n){
   NW.open=true;NW.acc=(+n===2)?2:1;NW.idx=0;NW.key='';NW.plansTs=0;
+  NW.margin=null;
   $id('newsBg').classList.add('open');
   newsPaintCloser();newsControls();
   await Promise.all([newsLoad(true),newsQuotes()]);
@@ -1766,12 +1757,14 @@ function newsToggleHigh(){
   if(c)c.className='chip filter'+(NW.high?' on':'');
   newsLoad(true)
 }
-function newsToggleCloser(){NW.eventCloser=!NW.eventCloser;newsPaintCloser();newsPaintQuote()}
+function newsToggleCloser(){
+  newsPaintCloser();
+  toast('CLOSER is always ON for news trades - the account is closed at T+5 s',true)
+}
 function newsPaintCloser(){
   const b=$id('newsCloserBtn');
-  if(b){b.className='news-closer'+(NW.eventCloser?' on':'');
-    b.setAttribute('aria-pressed',NW.eventCloser?'true':'false')}
-  const l=$id('newsCloserLbl');if(l)l.textContent=NW.eventCloser?'ON':'OFF'
+  if(b){b.className='news-closer on';b.setAttribute('aria-pressed','true')}
+  const l=$id('newsCloserLbl');if(l)l.textContent='ON'
 }
 async function newsLoad(force){
   try{
@@ -1800,7 +1793,6 @@ async function newsLoad(force){
 function newsSlide(d){
   if(!NW.events.length)return;
   NW.idx=(NW.idx+d+NW.events.length)%NW.events.length;
-  NW.eventCloser=false; // closer OFF when sliding to a new event
   newsPaint()
 }
 function newsPaint(){
@@ -1888,8 +1880,7 @@ function newsTick(){
     const st=e?e.status||'':'';
     const isFullMargin=!!e&&!!st&&/full/i.test(st);
     cd.innerHTML=(s>0?'releases in <b>':'release <b>')+esc(txt)+
-      (s>0?'</b> · ':'</b> · ')+(isFullMargin?'MARKET entry arms T-5 s (':'straddle arms T-5 s (')+
-      'SL 0.5 pips'+(s>0?')':')+('</b> · market entry : SL 0.5 pips'))
+      '</b> · market '+esc(NW.sel.side)+' opens T-5 s · closer T+5 s'
   }
   if(Date.now()-(NW.plansTs||0)>5000)newsLoadPlans()
 }
@@ -1914,6 +1905,21 @@ function newsDefaultSymbol(){
     return '<option value="'+esc(r.symbol)+'">'+esc(r.symbol)+
       (r.bid==null?'':' · '+r.bid)+'</option>'
   }).join('');
+  const pos=mode=>NW.sel.mode===mode;
+  const sideBtn=s=>'<button class="btn mini'+(NW.sel.side===s?' blue':'')+
+    '" onclick="newsSetSide(\\''+s+'\\')">'+s+'</button>';
+  const modeBtn=(m,label)=>'<button class="btn mini'+(pos(m)?' blue':'')+
+    '" onclick="newsSetMode(\\''+m+'\\')">'+label+'</button>';
+  let sizeBox;
+  if(NW.sel.mode==='full_margin'){
+    sizeBox='<div class="fgroup"><label>Full margin</label>'+
+      '<div class="mut" id="newsMax" style="font-size:11px;min-height:28px;'+
+      'display:flex;align-items:center">'+newsMarginText()+'</div></div>'
+  }else{
+    sizeBox='<div class="fgroup"><label>Positions</label>'+
+      '<input id="newsOrdPos" type="number" step="1" min="1" max="500" value="'+
+      Number(NW.sel.positions||1)+'" oninput="newsPickSym()"></div>'
+  }
   box.innerHTML=
    '<div class="fgroup"><label>Account</label><div class="seg">'+
      [1,2].map(function(n){return '<button class="btn mini'+
@@ -1924,29 +1930,57 @@ function newsDefaultSymbol(){
     'placeholder="search the broker feed" value="'+esc(NW.sel.symbol||'')+
     '" oninput="newsPickSym()" onchange="newsPickSym()">'+
     '<datalist id="newsSymList">'+opts+'</datalist></div>'+
-   '<div class="fgroup"><label>Lot (each stop)</label>'+
+   '<div class="fgroup"><label>Lot (each position)</label>'+
     '<input id="newsLot" type="number" step="0.01" min="0.01" value="'+
     Number(NW.sel.lot||0.01).toFixed(2)+'" oninput="newsPickSym()"></div>'+
-   '<div class="fgroup"><label>Sell stops</label>'+
-    '<input id="newsOrdSell" type="number" step="1" min="0" max="50" value="'+
-    Number(NW.sel.sell||0)+'" oninput="newsPickSym()"></div>'+
-   '<div class="fgroup"><label>Buy stops</label>'+
-    '<input id="newsOrdBuy" type="number" step="1" min="0" max="50" value="'+
-    Number(NW.sel.buy||0)+'" oninput="newsPickSym()"></div>'+
-   '<div class="fgroup"><label>Full margin</label>'+
-    '<div class="seg">'+
-     '<button class="tbtn fm" id="newsFmBuy" onclick="newsFm("BUY")">BUY</button>'+
-     '<button class="tbtn fm" id="newsFmSell" onclick="newsFm("SELL")">SELL</button></div></div>'
+   '<div class="fgroup"><label>Direction · one per account</label>'+
+    '<div class="seg">'+sideBtn('BUY')+sideBtn('SELL')+'</div></div>'+
+   '<div class="fgroup"><label>Size</label><div class="seg">'+
+    modeBtn('orders','POSITIONS')+modeBtn('full_margin','FULL MARGIN')+
+    '</div></div>'+sizeBox
+}
+function newsMarginText(){
+  const m=NW.margin;
+  if(!m)return 'reading free margin...';
+  if(!m.known)return 'free margin unavailable - execution probes until the broker refuses';
+  return 'up to <b>'+Number(m.positions||0).toLocaleString('en-GB')+
+    '</b> positions · free '+fmt(m.free_margin,2)+' '+esc(m.currency||'')+
+    ' · ~'+fmt(m.margin_per_position,2)+' / position';
 }
 function newsPickSym(){
-  const s=$id('newsSym'),l=$id('newsLot'),so=$id('newsOrdSell'),bo=$id('newsOrdBuy');
+  const s=$id('newsSym'),l=$id('newsLot'),p=$id('newsOrdPos');
   if(s)NW.sel.symbol=String(s.value||'').trim();
   if(l)NW.sel.lot=parseFloat(l.value)||0.01;
-  if(so)NW.sel.sell=Math.max(0,Math.min(50,parseInt(so.value,10)||0));
-  if(bo)NW.sel.buy=Math.max(0,Math.min(50,parseInt(bo.value,10)||0));
-  newsPaintQuote()
+  if(p)NW.sel.positions=Math.max(1,Math.min(500,parseInt(p.value,10)||1));
+  newsPaintQuote();newsRefreshMargin()
 }
-function newsSetAcc(n){NW.acc=(+n===2)?2:1;NW.sel.symbol='';NW.fmSide='';newsQuotes();newsPaintPlans();newsPaintFm()}
+function newsSetSide(s){
+  NW.sel.side=(s==='SELL')?'SELL':'BUY';
+  newsControls();newsPaintQuote();newsRefreshMargin()
+}
+function newsSetMode(m){
+  NW.sel.mode=(m==='full_margin')?'full_margin':'orders';
+  newsControls();newsPaintQuote();newsRefreshMargin()
+}
+function newsSetAcc(n){NW.acc=(+n===2)?2:1;NW.sel.symbol='';NW.margin=null;
+  newsQuotes();newsPaintPlans()}
+function newsRefreshMargin(){
+  if(NW.sel.mode!=='full_margin'||!NW.sel.symbol){return}
+  clearTimeout(NW.marginTimer);
+  NW.marginTimer=setTimeout(async function(){
+    try{
+      const j=await api('/api/news/margin?account='+NW.acc+
+        '&symbol='+encodeURIComponent(NW.sel.symbol)+
+        '&side='+encodeURIComponent(NW.sel.side)+
+        '&lot='+encodeURIComponent(NW.sel.lot));
+      NW.margin=j;newsPaintQuote();
+      const max=$id('newsMax');if(max)max.innerHTML=newsMarginText()
+    }catch(e){
+      NW.margin={known:false};newsPaintQuote();
+      const max=$id('newsMax');if(max)max.innerHTML=newsMarginText()
+    }
+  },250)
+}
 function newsPaintQuote(){
   const box=$id('newsQuote');if(!box)return;
   const rows=NW.quotes[NW.acc]||[];
@@ -1961,25 +1995,21 @@ function newsPaintQuote(){
   }
   const dig=(r.digits==null)?5:parseInt(r.digits,10);
   const spr=(r.ask&&r.bid)?(r.ask-r.bid).toFixed(dig):'-';
+  const size=(NW.sel.mode==='full_margin')
+    ? 'FULL MARGIN' : (Number(NW.sel.positions||1)+'x');
   box.innerHTML='<span class="chip">BID <b>'+esc(r.bid)+'</b></span>'+
     '<span class="chip">ASK <b>'+(r.ask==null?'-':esc(r.ask))+'</b></span>'+
     '<span class="chip">SPREAD <b>'+esc(spr)+'</b></span>'+
-    '<span class="chip">STOPS <b>'+((NW.sel.buy||0)+(NW.sel.sell||0))+
-      '</b> ('+(NW.sel.buy||0)+'B / '+(NW.sel.sell||0)+'S)</span>'+
-    '<span class="chip">BRACKET <b>±0.5 pips</b></span>'+
-    '<span class="chip">SL <b>0.5 pips</b></span>'+
-    '<span class="chip">CLOSER <b>'+(NW.eventCloser?'T+5s':'off')+'</b></span>'+
-    '<span class="mut" style="font-size:10px">'+esc(NW.qsrc||'')+'</span>'
+    '<span class="chip">SIDE <b>'+esc(NW.sel.side)+'</b></span>'+
+    '<span class="chip">SIZE <b>'+esc(size)+'</b></span>'+
+    '<span class="chip">CLOSER <b>T+5s</b></span>'+
+    '<span class="mut" style="font-size:10px">'+esc(NW.qsrc||'')+'</span>';
+  newsPaintTradeBtn()
 }
-function newsPaintFm(){
-  const b=NW.fmSide;
-  const buy=$id('newsFmBuy'),sell=$id('newsFmSell');
-  if(buy)buy.className='tbtn fm'+(b==='BUY'?' on':' off');
-  if(sell)sell.className='tbtn fm'+(b==='SELL'?' on':' off');
-}
-function newsFm(side){
-  NW.fmSide=(NW.fmSide===side)?'':side;
-  newsPaintFm()
+function newsPaintTradeBtn(){
+  const b=$id('newsTradeBtn');if(!b)return;
+  b.textContent='TRADE '+NW.sel.side+' '+
+    (NW.sel.mode==='full_margin'?'FULL MARGIN':('x'+Number(NW.sel.positions||1)))
 }
 async function newsTrade(){
   const e=newsEvent();
@@ -1988,57 +2018,27 @@ async function newsTrade(){
   const rows=NW.quotes[NW.acc]||[];
   if(!rows.some(function(r){return r.symbol===NW.sel.symbol})){
     toast('pick an exact quote from the probed feed first',false);return}
-  if((NW.sel.buy||0)+(NW.sel.sell||0)<1){
-    toast('set at least one buy or sell stop',false);return}
+  if(NW.sel.mode==='orders'&&(Number(NW.sel.positions||0)<1)){
+    toast('set at least one position',false);return}
   NW.busy=true;
   const btn=$id('newsTradeBtn');if(btn)btn.disabled=true;
   try{
     const j=await post('/api/news/plan',{account:NW.acc,symbol:NW.sel.symbol,
-      lot:parseFloat(NW.sel.lot),
-      orders:Math.max(NW.sel.buy||0,NW.sel.sell||0),
-      buy_orders:NW.sel.buy||0,sell_orders:NW.sel.sell||0,
-      closer:!!NW.eventCloser,event:{dt:e.dt,dt_ms:e.dt_ms,currency:e.currency,
-      impact:e.impact,title:e.title,forecast:e.forecast,previous:e.previous,
-      country:e.country}});
-    toast(j.detail||'news bracket armed',true);
-    newsLoadPlans()
-  }catch(err){toast('NEWS: '+err.message,false)}
-  finally{NW.busy=false;if(btn)btn.disabled=false}
-}
-async function newsFmTrade(){
-  const e=newsEvent();
-  if(!e){toast('no event selected - slide to one first',false);return}
-  if(!NW.fmSide){toast('pick BUY or SELL full margin first',false);return}
-  if(NW.busy)return;
-  const rows=NW.quotes[NW.acc]||[];
-  if(!rows.some(function(r){return r.symbol===NW.sel.symbol})){
-    toast('pick an exact quote from the probed feed first',false);return}
-  NW.busy=true;
-  const btn=$id('newsTradeBtn');if(btn)btn.disabled=true;
-  try{
-    const j=await post('/api/fullmargin/plan',{account:NW.acc,symbol:NW.sel.symbol,
-      side:NW.fmSide,lot:parseFloat(NW.sel.lot),n:1,
+      lot:parseFloat(NW.sel.lot),side:NW.sel.side,mode:NW.sel.mode,
+      positions:Number(NW.sel.positions||1),
       event:{dt:e.dt,dt_ms:e.dt_ms,currency:e.currency,
       impact:e.impact,title:e.title,forecast:e.forecast,previous:e.previous,
       country:e.country}});
-    toast(j.detail||('FULL MARGIN '+NW.fmSide+' armed',true));
-    NW.fmSide='';newsPaintFm();newsLoadPlans()
-  }catch(err){toast('FULL MARGIN: '+err.message,false)}
-  finally{NW.busy=false;if(btn)btn.disabled=false}
+    toast(j.detail||'news trade armed',true);
+    newsLoadPlans()
+  }catch(err){toast('NEWS: '+err.message,false)}
+  finally{NW.busy=false;if(btn)btn.disabled=false;newsPaintTradeBtn()}
 }
-
 async function newsLoadPlans(){
   if(!NW.open)return;
   NW.plansTs=Date.now();
-  try{
-    const j1=await api('/api/news/plans');
-    const j2=await api('/api/fullmargin/plans');
-    NW.plans=((j1&&j1.plans)||(j2&&j2.plans)||[]).filter(function(p){
-      return String(p.account)===String(NW.acc)||
-        ['scheduled','arming','armed','closing'].indexOf(String(p.status))>=0;
-    });
-    newsPaintPlans()
-  }catch(e){}
+  try{const j=await api('/api/news/plans');NW.plans=j.plans||[];newsPaintPlans()}
+  catch(e){}
 }
 function newsPaintPlans(){
   const box=$id('newsPlans');if(!box)return;
@@ -2047,9 +2047,9 @@ function newsPaintPlans(){
       ['scheduled','arming','armed','closing'].indexOf(String(p.status))>=0
   });
   if(!rows.length){
-    box.innerHTML='<span class="mut" style="font-size:10px">no news bracket '+
-      'or full-margin plan armed - TRADE arms a straddle, FULL MARGIN arms a '+
-      'market entry, both at T-5 s with CLOSER always ON at T+5 s</span>';
+    box.innerHTML='<span class="mut" style="font-size:10px">no news trade '+
+      'armed - TRADE opens the selected release at T-5 s and closes at '+
+      'T+5 s</span>';
     return
   }
   box.innerHTML=rows.map(function(p){
@@ -2057,30 +2057,29 @@ function newsPaintPlans(){
     const st=String(p.status||'');
     const bad=/fail|expired|cancel/.test(st);
     const ev=p.event||{};
-    const isFull=!!p.side&&/^BUY|SELL$/i.test(String(p.side));
-    const orders=isFull?p.orders:(p.buy_orders!=null?p.buy_orders:p.orders);
-    const sideTxt=isFull?(String(p.side||'').toUpperCase()+' x'):
-      ((p.buy_orders!=null?p.buy_orders:p.orders)+'B + '+
-       (p.sell_orders!=null?p.sell_orders:p.orders)+'S x');
+    const side=String(p.side||'BUY').toUpperCase();
+    const size=(String(p.mode||'orders')==='full_margin')
+      ? ('FULL MARGIN'+(p.opened!=null?(' · '+p.opened+' opened'):''))
+      : ((p.positions!=null?p.positions:p.orders)+'x');
+    const canCancel=!p.fired_ms&&['scheduled','arming'].indexOf(st)>=0;
     return '<div class="prow"><span class="st'+(bad?' bad':'')+'">'+esc(st)+
       '</span><span class="mono">'+esc(p.symbol)+'</span>'+
-      '<span class="mut">'+sideTxt+Number(p.lot).toFixed(2)+'</span>'+
+      '<span class="side '+esc(side)+'">'+esc(side)+'</span>'+
+      '<span class="mut">'+esc(size)+' x'+Number(p.lot).toFixed(2)+'</span>'+
       '<span class="mut">'+esc(t.toLocaleTimeString('en-GB'))+'</span>'+
-      (p.closer?'<span class="chip">CLOSER</span>':'')+
-      (isFull?'<span class="chip fm">FULL MARGIN</span>':'')+
+      '<span class="chip">CLOSER T+5s</span>'+
       '<span class="mut" style="flex:1;min-width:110px;overflow:hidden;'+
       'text-overflow:ellipsis;white-space:nowrap">'+esc(ev.title||'')+'</span>'+
-      '<button class="xbtn" data-plan="'+esc(p.id)+'">CANCEL</button></div>'
+      (canCancel?'<button class="xbtn" data-plan="'+esc(p.id)+'">CANCEL</button>':'')+
+      '</div>'
   }).join('');
   for(const b of box.querySelectorAll('button[data-plan]'))
     b.onclick=function(){newsCancel(this.getAttribute('data-plan'))}
 }
 async function newsCancel(id){
   try{
-    let j;
-    try{j=await post('/api/fullmargin/cancel',{id:String(id)})}
-    catch(e){j=await post('/api/news/cancel',{id:String(id)})}
-    toast(j&&j.detail?j.detail:('plan #'+id+' cancelled'),true);
+    const j=await post('/api/news/cancel',{id:String(id)});
+    toast(j.detail||('news plan #'+id+' cancelled'),true);
     newsLoadPlans()
   }catch(e){toast(e.message,false)}
 }
@@ -2116,7 +2115,7 @@ function engRender(){
    :(s.access_point?'<div class="mut sub" style="width:100%;padding-top:4px">'+
      'via access point '+esc(s.access_point)+'</div>':'');
   return '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;'+
-   'padding:10px 0;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)">'+
+   'padding:10px;background:var(--panel)">'+
    '<b>T'+s.terminal+'</b>'+
    '<span class="mono">'+esc(s.login||'-')+'</span>'+engMode(s)+
    '<span class="mut sub">'+esc(s.server||'-')+'</span>'+
@@ -2228,7 +2227,7 @@ function engSavedRender(){
  if(!ENGSAVED.length){box.innerHTML='<div class="empty">no saved accounts yet - press + SAVE ACCOUNT</div>';return}
  box.innerHTML=ENGSAVED.map(a=>
   '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;'+
-   'padding:10px 0;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)">'+
+   'padding:10px;background:var(--panel)">'+
    '<b class="mono">'+esc(a.login)+'</b>'+
    '<span class="mut sub">'+esc(a.server||'-')+'</span>'+
    (a.label?'<span class="sub">'+esc(a.label)+'</span>':'')+
@@ -2410,10 +2409,11 @@ function renderSched(){
     news: true,
     account: p.account,
     pair: p.symbol,
-    side: 'STRADDLE',
+    side: String(p.side||'BUY').toUpperCase(),
     lot: p.lot,
-    n_positions: (p.buy_orders!=null?p.buy_orders:p.orders)+
-      (p.sell_orders!=null?p.sell_orders:p.orders),
+    n_positions: (String(p.mode||'orders')==='full_margin')
+      ? ('FULL MARGIN'+(p.opened!=null?(' · '+p.opened):''))
+      : (p.positions!=null?p.positions:p.orders),
     exec_h: '', exec_m: '', exec_s: '',
     close_h: '', close_m: '', close_s: '',
     next_fire: p.event_ms?new Date(Number(p.event_ms)).toISOString():'',
@@ -2421,6 +2421,8 @@ function renderSched(){
       String(p.status||'scheduled'))>=0,
     status: String(p.status||'scheduled'),
     closer: p.closer||false,
+    cancellable: !p.fired_ms && ['scheduled','arming'].indexOf(
+      String(p.status||'scheduled'))>=0,
   })).filter(s=>FILTER==='ALL'||(FILTER==='ACTIVE'?s.active:!s.active));
   window.__retryState={};
   for(const s of rows)if(s.slot_retry)window.__retryState[s.id]=s.slot_retry;
@@ -2444,7 +2446,8 @@ function renderSched(){
     '<td>'+(s.news?'<span class="'+(s.active?'up':'mut')+'">'+esc(s.status.toUpperCase())+'</span>':
      (s.active?'<span class="up">ACTIVE</span>':'<span class="mut">OFF</span>'))+'</td>'+
     '<td style="white-space:nowrap">'+
-    (s.news?'<button class="xbtn" data-news="'+esc(s.news_id)+'" onclick="cancelNewsPlan(this.dataset.news)">CANCEL</button>':
+    (s.news?(s.cancellable?'<button class="xbtn" data-news="'+esc(s.news_id)+'" onclick="cancelNewsPlan(this.dataset.news)">CANCEL</button>':'<span class="mut" style="font-size:11px">'+(
+      ['firing','armed','closing'].indexOf(s.status)>=0?'CLOSER ON':'')+'</span>'):
      '<button class="xbtn" onclick="editSchedule('+s.id+')">EDIT</button> '+
      '<button class="xbtn" onclick="toggleSchedule('+s.id+','+s.active+')">'+(s.active?'PAUSE':'ARM')+'</button> '+
      '<button class="xbtn" onclick="delSchedule('+s.id+')">DEL</button>')+'</td></tr>').join('')+

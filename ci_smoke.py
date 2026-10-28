@@ -41,13 +41,14 @@ PAGES = {
     "/panel": "MT5 TERMINAL - PANEL",
     "/scheduled": "MT5 TERMINAL - SCHEDULED TRADES",
     "/factory": "MT5 TERMINAL - FACTORY",
+    "/pepperstone": "MT5 TERMINAL - PEPPERSTONE ACCOUNTS",
 }
 
 # The trading panel is static HTML+JS, so what the desk gets is visible in
 # the served markup: the StopExe bracket and its button must both be there.
 PAGE_NEEDLES = {
     "/panel": ["\u00b10.5 pips (1 total)", "EXECUTE STOPEXE",
-               "NEWS TRADER", "newsTrade()", "DECLINE"],
+               "NEWS TRADER", "newsTrade()", "FULL MARGIN", "DECLINE"],
 }
 
 # JSON endpoints the pages call on first paint; each must answer ok=true
@@ -117,6 +118,53 @@ def stopexe_defaults() -> None:
     assert lv["sell_price"] == 0.56846, lv
     assert lv["buy_sl"] == 0.56855, lv
     assert lv["sell_sl"] == 0.56867, lv
+
+
+def marketexe_defaults() -> None:
+    """News execution is plain market orders; full margin stops on 10019."""
+    import executor
+    import marketexe
+    import spot
+
+    assert marketexe.MARKET_BATCH <= 64, marketexe.MARKET_BATCH
+    funds = {"account": 1, "known": True, "margin_free": 1000.0,
+             "equity": 1000.0, "balance": 1000.0, "leverage": 500,
+             "currency": "USD"}
+    meta = {"broker_symbol": "XAUUSD", "ask": 4000.0, "bid": 3999.5,
+            "tick_value": 1.0, "tick_size": 0.01, "contract_size": 100.0}
+    marketexe.account_funds = lambda account: dict(funds)
+    marketexe.symbol_meta = lambda account, symbol: dict(meta)
+    est = marketexe.estimate_positions(1, "XAUUSD", "BUY", 0.01)
+    assert est["margin_per_lot"] == 800.0, est
+    assert est["margin_per_position"] == 8.0, est
+    assert est["positions"] == 125, est
+
+    class FakeSender:
+        def __init__(self, capacity: int):
+            self.capacity = capacity
+            self.opened = 0
+            self.waves: list[int] = []
+
+        def send_batch(self, *commands, timeout=None):
+            self.waves.append(len(commands))
+            rows = []
+            for _ in commands:
+                if self.opened < self.capacity:
+                    self.opened += 1
+                    rows.append((True, f"4000.00|T{self.opened}|0.01"))
+                else:
+                    rows.append((False, "retcode 10019 - not enough money"))
+            return rows
+
+    fake = FakeSender(capacity=75)
+    executor.sender_for = lambda account: fake
+    spot.resolve_symbol = lambda symbol, account: symbol
+    marketexe.margin_per_lot = (
+        lambda account, symbol, side="BUY", meta=None, funds=None: 10.0)
+    out = marketexe.place_full_margin(1, "XAUUSD", "BUY", 0.10)
+    assert out["opened"] == 75, out
+    assert out["not_enough_money"] is True, out
+    assert fake.waves == [50, 50], fake.waves
 
 
 def port_free(host: str, port: int) -> bool:
@@ -256,6 +304,14 @@ def main() -> int:
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"stopexe defaults: {exc}")
             print(f"FAIL stopexe   <- {exc}", file=sys.stderr)
+
+        try:
+            marketexe_defaults()
+            print("OK   marketexe <- news market orders, full margin stops "
+                  "on broker retcode 10019")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"marketexe defaults: {exc}")
+            print(f"FAIL marketexe <- {exc}", file=sys.stderr)
 
         if failures:
             print(f"\n{len(failures)} check(s) failed - app log tail:", file=sys.stderr)

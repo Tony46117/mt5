@@ -1,20 +1,24 @@
 #!/usr/bin/env python3.12
 
-"""News module - bracket an economic release, then get flat again.
+"""News module - trade an economic release, then get flat again.
 
-The panel's NEWS panel slides through the next week of events (the feed is
-factory.py's ForexFactory calendar, high impact by default with an opt-out
-toggle).  Choosing an event and pressing TRADE arms the chosen number of
-buy stops and sell stops 5 s BEFORE the release; with the closer
-toggle on, every position on that account is closed 5 s AFTER the release,
-so the whole execution window is 10 s wide (T-5 .. T+5).
+The panel slides through the next week of events (the feed is factory.py's
+ForexFactory calendar, high impact by default with an opt-out toggle).
+Choosing an event and pressing TRADE opens market positions 5 s BEFORE the
+release - never stop orders, never limits.  Only one direction is allowed
+per account: choose BUY or SELL and either a fixed number of positions or
+FULL MARGIN.  Full margin keeps opening the chosen side until the broker
+itself answers "not enough money".
+
+The closer is mandatory.  Every position on that account is closed 5 s
+AFTER the release and the close is verified against the position book,
+retrying CLOSEALL for several seconds if anything still stands, so the
+entry and the exit both land inside their seconds.
 
 Timing is the whole point of this module, so the work is done by one thread
 per plan: it sleeps to the deadline on the wall clock (fine-grained sleep
-in the last few ms, no coarse polling), fires the straddle stack in ONE
-batch (stopexe.place_stopexe_multi), and closes through close.py's fast
-path - CLOSEALL ack, no 15 s book verification - so the fill and the exit
-land inside their seconds instead of drifting.
+in the last few ms, no coarse polling), fires concurrent market-order
+waves (marketexe), and closes through close.py's fast path.
 
 Plans are persisted to news_plans.json and re-armed on boot: a restart
 before the release must not silently drop the trade.
@@ -23,6 +27,7 @@ before the release must not silently drop the trade.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import threading
 import time
@@ -30,13 +35,16 @@ import uuid
 from pathlib import Path
 
 from config import setup_logging
-import stopexe
+import marketexe
 
 log = setup_logging(__name__)
 
 # Open 5 s before the release, close 5 s after it -> a 10 s execution gap.
 OPEN_LEAD_S = 5.0
 CLOSE_LAG_S = 5.0
+# The closer keeps retrying for this long past T+5 s: a late fill or a
+# transient broker refusal must never leave a news position standing.
+CLOSE_RETRY_S = 5.0
 WEEK_S = 7 * 86400
 # A release stays listed for a day after it lands: the panel is read all day
 # and dropping the event an hour in hides the print the desk just traded
@@ -79,6 +87,24 @@ COUNTRY_NAME: dict[str, str] = {
 
 # ---------------------------------------------------------------- feed ----
 
+@functools.lru_cache(maxsize=4096)
+def _parse_iso_ms(text: str) -> int | None:
+    """One ISO timestamp -> epoch milliseconds (memoized).
+
+    The calendar endpoint re-checks the whole week's events on every poll,
+    and the feed's timestamps do not change between polls: parsing the
+    same 800+ ISO strings a few times a second is pure overhead next to
+    the int comparison it feeds.
+    """
+    try:
+        d = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return int(d.timestamp() * 1000)
+
+
 def _event_ms(raw: str | int | float | dt.datetime | None) -> int | None:
     """Any of the feed's datetime shapes -> epoch milliseconds (UTC)."""
     if raw is None:
@@ -92,10 +118,7 @@ def _event_ms(raw: str | int | float | dt.datetime | None) -> int | None:
         text = str(raw).strip()
         if not text:
             return None
-        try:
-            d = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
-        except ValueError:
-            return None
+        return _parse_iso_ms(text)
     if d.tzinfo is None:
         d = d.replace(tzinfo=dt.timezone.utc)
     return int(d.timestamp() * 1000)
@@ -121,6 +144,25 @@ def country_name(ccy: str) -> str:
     return codes[0] if codes else ""
 
 
+_ccy_meta_cache: dict[str, tuple[str, bool]] = {}
+
+
+def _ccy_meta(ccy: str) -> tuple[str, bool]:
+    """(country name, has map outline) for a currency, memoized.
+
+    Country and map availability never change for a currency, yet the old
+    version looked both up again (one of them via a second ccy_iso import
+    hop) for every event on every poll."""
+    code = str(ccy or "").upper()
+    hit = _ccy_meta_cache.get(code)
+    if hit is not None:
+        return hit
+    isos = ccy_iso(code)
+    meta = (COUNTRY_NAME.get(code) or (isos[0] if isos else ""), bool(isos))
+    _ccy_meta_cache[code] = meta
+    return meta
+
+
 def week_events(events: list[dict], high_only: bool = True,
                 now: float | None = None) -> dict:
     """Events in a rolling week (1 h back .. 7 d ahead), high impact first.
@@ -140,6 +182,7 @@ def week_events(events: list[dict], high_only: bool = True,
         if high_only and impact.lower() != "high":
             continue
         ccy = str(e.get("currency", "?") or "?").upper()
+        country, has_map = _ccy_meta(ccy)
         rows.append({
             "dt_ms": ms,
             "dt": dt.datetime.fromtimestamp(ms / 1000.0, dt.timezone.utc)
@@ -149,8 +192,8 @@ def week_events(events: list[dict], high_only: bool = True,
             "title": str(e.get("title", "") or ""),
             "forecast": str(e.get("forecast", "-") or "-"),
             "previous": str(e.get("previous", "-") or "-"),
-            "country": country_name(ccy),
-            "has_map": bool(ccy_iso(ccy)),
+            "country": country,
+            "has_map": has_map,
             "in_seconds": round(ms / 1000.0 - now, 1),
         })
     rows.sort(key=lambda r: r["dt_ms"])
@@ -355,6 +398,15 @@ _threads: dict[str, threading.Thread] = {}
 _cancels: dict[str, threading.Event] = {}
 _plans_lock = threading.Lock()
 _loaded = False
+# Statuses that still have work to do.  Everything else is history: kept
+# for a day (the panel is read all day, like the calendar) and then dropped,
+# so arming releases every week no longer grows the in-memory book (and the
+# payload of every /api/news/plans poll) without bound.
+_ACTIVE_STATUSES = ("scheduled", "arming", "armed", "closing", "firing")
+PLAN_HISTORY_S = HOURS_PAST * 3600.0
+PLAN_HISTORY_MAX = 200
+_PRUNE_INTERVAL_S = 60.0
+_prune_ts = 0.0
 
 
 def _now_ms() -> int:
@@ -385,14 +437,11 @@ def _public(plan: dict) -> dict:
         "account": plan["account"],
         "symbol": plan["symbol"],
         "lot": plan["lot"],
-        "orders": plan["orders"],
-        "buy_orders": plan.get("buy_orders", plan["orders"]),
-        "sell_orders": plan.get("sell_orders", plan["orders"]),
-        "side": plan.get("side", ""),
-        "closer": plan["closer"],
-        "distance_pips": plan.get("distance_pips",
-                                  stopexe.STOPEXE_DISTANCE_PIPS),
-        "sl_pips": plan.get("sl_pips"),
+        "side": plan.get("side", "BUY"),
+        "mode": plan.get("mode", "orders"),
+        "positions": plan.get("positions", plan.get("orders", 1)),
+        "orders": plan.get("positions", plan.get("orders", 1)),
+        "closer": True,
         "event_ms": plan["event_ms"],
         "event": plan["event"],
         "open_ms": plan["open_ms"],
@@ -403,11 +452,9 @@ def _public(plan: dict) -> dict:
         "fired_ms": plan.get("fired_ms"),
         "closed_ms": plan.get("closed_ms"),
         "exec_ms": plan.get("exec_ms"),
-        "close_taken_ms": plan.get("close_taken_ms"),
-        "buy_price": plan.get("buy_price"),
-        "sell_price": plan.get("sell_price"),
-        "buy_sl": plan.get("buy_sl"),
-        "sell_sl": plan.get("sell_sl"),
+        "close_ms_taken": plan.get("close_taken_ms"),
+        "opened": plan.get("opened"),
+        "rejected": plan.get("rejected"),
         "tickets": plan.get("tickets", []),
     }
 
@@ -423,24 +470,32 @@ def _update(pid: str, **fields) -> dict | None:
     return snap
 
 
+# Two plans firing in the same second update and save concurrently; the
+# writes used to share one .tmp name and race (one replace won, the other
+# raised and the state of a live plan was never written).  Snapshot + write
+# are serialized, so the last writer always persists the complete state.
+_save_lock = threading.Lock()
+
+
 def _save() -> None:
     """Persist plans that still need an action (never the threads).
 
-    A fired plan without a closer is FINISHED ("placed") and must not be
-    written back: re-arming it after a restart would arm a second straddle
-    for a release that already happened.
+    A plan that has already closed is history and must not be written back:
+    re-arming it after a restart would open a second market basket for a
+    release that already happened.
     """
-    with _plans_lock:
-        rows = [{k: v for k, v in p.items() if k != "event_raw"}
-                for p in _plans.values()
-                if p.get("status") in ("scheduled", "arming", "armed",
-                                       "closing")]
-    try:
-        tmp = PLAN_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(rows, indent=1), encoding="utf-8")
-        tmp.replace(PLAN_FILE)
-    except OSError as exc:
-        log.warning(f"news: could not persist plans: {exc}")
+    with _save_lock:
+        with _plans_lock:
+            rows = [{k: v for k, v in p.items() if k != "event_raw"}
+                    for p in _plans.values()
+                    if p.get("status") in ("scheduled", "arming", "armed",
+                                           "closing")]
+        try:
+            tmp = PLAN_FILE.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(rows, indent=1), encoding="utf-8")
+            tmp.replace(PLAN_FILE)
+        except OSError as exc:
+            log.warning(f"news: could not persist plans: {exc}")
 
 
 def _load() -> None:
@@ -457,8 +512,16 @@ def _load() -> None:
             pid = str(row["id"])
             row["event"] = dict(row.get("event") or {})
             row.setdefault("status", "scheduled")
-            row.setdefault("buy_orders", row.get("orders", 1))
-            row.setdefault("sell_orders", row.get("orders", 1))
+            # Saved before the market-order change: those plans were stop
+            # brackets (buy stops AND sell stops).  Never re-arm a straddle
+            # under the new one-direction rules - leave it as history.
+            if not row.get("side") or row.get("mode") not in (
+                    "orders", "full_margin"):
+                row["status"] = "expired"
+                row["detail"] = ("legacy stop-order plan - not re-armed; "
+                                 "schedule it again as a market trade")
+            row["closer"] = True
+            row.setdefault("positions", row.get("orders", 1))
             with _plans_lock:
                 _plans[pid] = row
         except Exception:
@@ -483,35 +546,29 @@ def _run(pid: str, cancel: threading.Event) -> None:
     event_ts = plan["event_ms"] / 1000.0
     open_at = event_ts - OPEN_LEAD_S
     try:
-        if plan.get("fired_ms"):
-            # Restarted after the straddle went in: never fire it twice -
-            # resume straight at the closer (if this plan has one).
-            out = {"detail": plan.get("detail", ""),
+        if plan.get("fired_ms") or plan.get("fire_started_ms"):
+            # Restarted after the entry started: never fire it twice.
+            # Resume straight at the mandatory closer; any positions that
+            # did go in (or were still in flight) are closed by it.
+            detail = plan.get("detail", "")
+            if not plan.get("fired_ms"):
+                detail = ("entry interrupted by restart - closer only"
+                          + (f" | {detail}" if detail else ""))
+            out = {"detail": detail,
                    "ms": plan.get("exec_ms") or 0.0,
-                   "buy_price": plan.get("buy_price"),
-                   "sell_price": plan.get("sell_price"),
-                   "buy_sl": plan.get("buy_sl"),
-                   "sell_sl": plan.get("sell_sl"),
-                   "tickets": plan.get("tickets", [])}
+                   "tickets": plan.get("tickets", []),
+                   "opened": plan.get("opened"),
+                   "rejected": plan.get("rejected")}
         else:
             _sleep_until(open_at, cancel)
             if cancel.is_set():
                 return
-            _update(pid, status="arming", armed_ms=_now_ms())
+            _update(pid, status="arming", armed_ms=_now_ms(),
+                    fire_started_ms=_now_ms())
             out = _fire(pid)
-            if out is None:
-                return
-        if not plan["closer"]:
-            _update(pid, status="placed", detail=out["detail"],
-                    exec_ms=out["ms"], buy_price=out["buy_price"],
-                    sell_price=out["sell_price"], buy_sl=out["buy_sl"],
-                    sell_sl=out["sell_sl"], tickets=out["tickets"],
-                    fired_ms=_now_ms())
-            return
         _update(pid, status="armed", detail=out["detail"],
-                exec_ms=out["ms"], buy_price=out["buy_price"],
-                sell_price=out["sell_price"], buy_sl=out["buy_sl"],
-                sell_sl=out["sell_sl"], tickets=out["tickets"],
+                exec_ms=out["ms"], tickets=out["tickets"],
+                opened=out.get("opened"), rejected=out.get("rejected"),
                 fired_ms=_now_ms())
         _sleep_until(event_ts + CLOSE_LAG_S, cancel)
         if cancel.is_set():
@@ -524,119 +581,98 @@ def _run(pid: str, cancel: threading.Event) -> None:
     except Exception as exc:                 # a plan must never kill the app
         log.exception(f"news plan {pid} failed: {exc}")
         _update(pid, status="failed", detail=str(exc))
+    finally:
+        # The plan's work is over: drop the thread + cancel handles.  They
+        # used to be kept for the life of the process, one quiet thread
+        # object per release ever armed.
+        with _plans_lock:
+            _threads.pop(pid, None)
+            _cancels.pop(pid, None)
 
 
-def _fire(pid: str) -> dict | None:
+def _fire(pid: str) -> dict:
     with _plans_lock:
         plan = dict(_plans.get(pid) or {})
-    if not plan:
-        return None
-    import stopexe
     from config import CONFIG
 
     with _plans_lock:
         _plans[pid]["status"] = "firing"
-
-    # Full-margin plans go out as an immediate MARKET order on the chosen
-    # side (one OrderSend per unit, same magic/comment convention as the
-    # manual /api/trade path), not as a StopExe straddle.  The timing is
-    # identical to the stop-news path - T-5 s entry, T+5 s flat - so the
-    # execution window is unchanged.
-    side = str(plan.get("side", ""))
-    if side in ("BUY", "SELL"):
-        try:
-            from executor import sender_for
-            sender = sender_for(int(plan["account"]))
-            t0 = time.perf_counter()
-            units = int(plan.get("orders", 1))
-            results: list[tuple[bool, str]] = []
-            order_ms = 0.0
-            for _ in range(units):
-                t1 = time.perf_counter()
-                ok, detail = sender.open_trade(
-                    plan["symbol"], side,
-                    float(plan["lot"]),
-                    magic=777003, comment="fullmargin",
-                    timeout=CONFIG.exec_timeout_seconds)
-                order_ms = max(order_ms, (time.perf_counter() - t1) * 1000.0)
-                results.append((ok, detail))
-                if not ok and "10027" in str(detail):
-                    break
-            ms = (time.perf_counter() - t0) * 1000.0
-            placed = [d for ok, d in results if ok]
-            if not placed:
-                reason = results[0][1] if results else "no ack"
-                _update(pid, status="failed",
-                        detail=f"FULLMARGIN rejected - {reason}")
-                return None
-            first = placed[0]
-            price = first.split("|")[0] if "|" in first else ""
-            ticket = first.split("|")[1] if "|" in first else ""
-            out = {
-                "detail": (f"FULLMARGIN {plan['symbol']} {plan['lot']:g} "
-                           f"{side} x{units} - {len(placed)}/{units} filled "
-                           f"@{price} (#{ticket})"),
-                "ms": ms,
-                "buy_price": price if side == "BUY" else "",
-                "sell_price": price if side == "SELL" else "",
-                "buy_sl": "", "sell_sl": "",
-                "tickets": [d.split("|")[1] for d in placed
-                             if "|" in d and d.split("|")[1]],
-            }
-            log.info(f"news plan {pid}: {out['detail']} [{ms} ms]")
-            return out
-        except Exception as exc:
-            _update(pid, status="failed",
-                    detail=f"FULLMARGIN rejected - {exc}")
-            return None
-
-    # StopExe-style straddle path (news StopExe scheduling).
+    account = int(plan["account"])
+    symbol = str(plan["symbol"])
+    side = str(plan.get("side", "BUY")).upper()
+    mode = str(plan.get("mode", "orders"))
+    lot = float(plan["lot"])
+    close_at = plan["event_ms"] / 1000.0 + CLOSE_LAG_S
+    deadline = time.monotonic() + max(0.0, close_at - 0.75 - time.time())
     try:
-        out = stopexe.place_stopexe_counts(
-            int(plan["account"]), plan["symbol"], float(plan["lot"]),
-            int(plan.get("buy_orders", plan["orders"])),
-            int(plan.get("sell_orders", plan["orders"])),
-            float(plan.get("distance_pips",
-                           stopexe.STOPEXE_DISTANCE_PIPS)),
-            float(plan.get("sl_pips", stopexe.STOPEXE_SL_PIPS)),
-            timeout=CONFIG.exec_timeout_seconds)
+        if mode == "full_margin":
+            out = marketexe.place_full_margin(
+                account, symbol, side, lot,
+                timeout=CONFIG.exec_timeout_seconds,
+                deadline=deadline)
+        else:
+            out = marketexe.place_market(
+                account, symbol, side, lot,
+                int(plan.get("positions", plan.get("orders", 1))),
+                timeout=CONFIG.exec_timeout_seconds)
     except Exception as exc:
-        _update(pid, status="failed", detail=f"STOPEXE rejected - {exc}")
-        return None
+        out = {"detail": f"market entry rejected - {exc}", "ms": 0.0,
+               "tickets": [], "opened": 0, "rejected": None}
     log.info(f"news plan {pid}: {out['detail']} [{out['ms']} ms]")
-    return {"detail": out["detail"], "ms": out["ms"],
-            "buy_price": out["buy_price"], "sell_price": out["sell_price"],
-            "buy_sl": out["buy_sl"], "sell_sl": out["sell_sl"],
-            "tickets": out.get("tickets", [])}
+    return out
+
+
+def _wait_flat(account: int, timeout: float = 1.2) -> bool:
+    """True once the terminal's position book reads zero."""
+    from executor import _open_count
+
+    deadline = time.monotonic() + max(0.2, float(timeout))
+    while time.monotonic() < deadline:
+        if _open_count(int(account), None) == 0:
+            return True
+        time.sleep(0.05)
+    return _open_count(int(account), None) == 0
 
 
 def _close(account: int) -> tuple[float, str]:
-    """Close ALL positions on `account` through close.py's fast path."""
+    """Close ALL positions on `account`, verify, and retry until flat."""
     import close as closer
 
     t0 = time.perf_counter()
-    try:
-        res = closer.close_all_fast(None, accounts=[account])
-    except Exception as exc:
-        return (time.perf_counter() - t0) * 1000.0, f"failed: {exc}"
-    row = res["accounts"].get(account) or {"ok": False,
-                                           "detail": "no result"}
-    mark = "ok" if row.get("ok") else "failed"
-    return (time.perf_counter() - t0) * 1000.0, f"{mark}: {row.get('detail')}"
+    deadline = time.monotonic() + CLOSE_RETRY_S
+    attempts = 0
+    last = "no attempt"
+    while True:
+        attempts += 1
+        try:
+            res = closer.close_all_fast(None, accounts=[account], timeout=3.0)
+            row = res["accounts"].get(account) or {"ok": False,
+                                                   "detail": "no result"}
+            mark = "ok" if row.get("ok") else "failed"
+            last = f"{mark}: {row.get('detail')}"
+        except Exception as exc:
+            last = f"exception: {exc}"
+        if _wait_flat(account, 1.2):
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            attempts_txt = ("" if attempts == 1
+                            else f" - verified flat after {attempts} attempts")
+            return elapsed, f"ok: {last}{attempts_txt}"
+        if time.monotonic() >= deadline:
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            return (elapsed,
+                    f"failed: {last} - positions still open after "
+                    f"{attempts} attempt(s)")
+        time.sleep(0.15)
 
 
-def plan_event(account: int, symbol: str, lot: float, orders: int,
-               event: dict, closer: bool,
-               distance_pips: float = 0.5,
-               sl_pips: float | None = None,
-               buy_orders: int | None = None,
-               sell_orders: int | None = None) -> dict:
-    """Arm one news event: straddle at T-5 s, optional flat at T+5 s.
+def plan_event(account: int, symbol: str, lot: float, side: str,
+               mode: str, positions: int, event: dict) -> dict:
+    """Arm one news event: market entry at T-5 s, mandatory flat at T+5 s.
 
     `event` is the calendar row the panel selected (dt_ms/dt, title,
     currency, impact); it is copied into the plan so a later feed refresh
-    cannot change what was traded.  `orders` is the legacy per-side count;
-    `buy_orders`/`sell_orders` let the panel size each side separately.
+    cannot change what was traded.  Only one side may be live on an
+    account at a time - a BUY plan blocks a SELL plan until it closes.
     """
     _load()
     account = int(account)
@@ -648,111 +684,44 @@ def plan_event(account: int, symbol: str, lot: float, orders: int,
     lot = float(lot)
     if not 0 < lot <= 100:
         raise ValueError("lot out of range")
-    orders = int(orders)
-    if not 1 <= orders <= 50:
-        raise ValueError("orders must be 1..50")
-    buy = int(orders if buy_orders is None else buy_orders)
-    sell = int(orders if sell_orders is None else sell_orders)
-    if not 0 <= buy <= 50 or not 0 <= sell <= 50:
-        raise ValueError("buy/sell orders must be 0..50 each")
-    if buy + sell <= 0:
-        raise ValueError("at least one buy or sell stop is required")
-    ms = _event_ms(event.get("dt_ms", event.get("dt")))
-    if ms is None:
-        raise ValueError("event needs a release time")
-    now = _now_ms()
-    if ms <= now - int(CLOSE_LAG_S * 1000):
-        raise ValueError("that release is already over - slide to the next one")
-    import stopexe
-    sl = float(stopexe.STOPEXE_SL_PIPS if sl_pips is None else sl_pips)
-    pid = uuid.uuid4().hex[:8]
-    plan = {
-        "id": pid,
-        "account": account,
-        "symbol": symbol,
-        "lot": lot,
-        "orders": max(buy, sell),
-        "buy_orders": buy,
-        "sell_orders": sell,
-        "closer": bool(closer),
-        "distance_pips": float(distance_pips),
-        "sl_pips": sl,
-        "event_ms": ms,
-        "event": {
-            "dt": str(event.get("dt", "")),
-            "currency": str(event.get("currency", "")),
-            "impact": str(event.get("impact", "")),
-            "title": str(event.get("title", "")),
-            "forecast": str(event.get("forecast", "-")),
-            "previous": str(event.get("previous", "-")),
-            "country": str(event.get("country", "")),
-        },
-        "open_ms": ms - int(OPEN_LEAD_S * 1000),
-        "close_ms": (ms + int(CLOSE_LAG_S * 1000)) if closer else None,
-        "status": "scheduled",
-        "detail": "",
-        "created_ms": now,
-        "fired_ms": None,
-        "closed_ms": None,
-        "exec_ms": None,
-        "close_taken_ms": None,
-        "tickets": [],
-    }
-    with _plans_lock:
-        _plans[pid] = plan
-    _save()
-    _arm(pid)
-    return _public(plan)
-
-
-def plan_full_margin(account: int, symbol: str, side: str, lot: float,
-                     n: int, event: dict,
-                     dpips: float = stopexe.STOPEXE_DISTANCE_PIPS) -> dict:
-    """Arm a full-margin news plan: market entry on `side` at T-5 s,
-
-    then flat at T+5 s.  Closer is always ON - the plan is created with
-    `closer=True` and is also backed by a real closer task so a missed
-    release still gets closed (same guarantee the stop-news scheduler now
-    has for every scheduled trade, margin or StopExe).
-
-    The entry is an immediate MARKET order, not a stop-order straddle, so
-    the whole execution window is still the same 10 s (T-5 .. T+5).
-    """
-    _load()
-    account = int(account)
-    if account not in (1, 2):
-        raise ValueError("account must be 1 or 2")
-    symbol = str(symbol or "").strip()
-    if not symbol:
-        raise ValueError("symbol is required")
     side = str(side or "").upper()
     if side not in ("BUY", "SELL"):
-        raise ValueError("side must be BUY or SELL")
-    lot = float(lot)
-    if not 0 < lot <= 100:
-        raise ValueError("lot out of range")
-    n = int(n)
-    if not 1 <= n <= 50:
-        raise ValueError("orders must be 1..50")
+        raise ValueError("side must be BUY or SELL - one direction per account")
+    mode = str(mode or "orders").lower()
+    if mode not in ("orders", "full_margin"):
+        raise ValueError("mode must be orders or full_margin")
+    positions = int(positions or 1)
+    if mode == "orders" and not 1 <= positions <= marketexe.MAX_POSITIONS:
+        raise ValueError(f"positions must be 1..{marketexe.MAX_POSITIONS}")
+    if mode == "full_margin":
+        positions = 0
     ms = _event_ms(event.get("dt_ms", event.get("dt")))
     if ms is None:
         raise ValueError("event needs a release time")
     now = _now_ms()
     if ms <= now - int(CLOSE_LAG_S * 1000):
         raise ValueError("that release is already over - slide to the next one")
-    import stopexe
+    with _plans_lock:
+        for other in _plans.values():
+            if (other.get("account") == account
+                    and other.get("status") in _ACTIVE_STATUSES
+                    and str(other.get("side", "")).upper() in ("BUY", "SELL")
+                    and str(other.get("side", "")).upper() != side):
+                raise ValueError(
+                    f"account {account} already has an active "
+                    f"{other['side']} news plan - news trades are one "
+                    f"direction per account; close it or wait")
     pid = uuid.uuid4().hex[:8]
     plan = {
         "id": pid,
         "account": account,
         "symbol": symbol,
         "lot": lot,
-        "orders": n,
-        "buy_orders": n if side == "BUY" else 0,
-        "sell_orders": n if side == "SELL" else 0,
         "side": side,
+        "mode": mode,
+        "positions": positions,
+        "orders": positions,
         "closer": True,
-        "distance_pips": float(dpips),
         "event_ms": ms,
         "event": {
             "dt": str(event.get("dt", "")),
@@ -772,6 +741,8 @@ def plan_full_margin(account: int, symbol: str, side: str, lot: float,
         "closed_ms": None,
         "exec_ms": None,
         "close_taken_ms": None,
+        "opened": 0,
+        "rejected": 0,
         "tickets": [],
     }
     with _plans_lock:
@@ -781,21 +752,21 @@ def plan_full_margin(account: int, symbol: str, side: str, lot: float,
     return _public(plan)
 
 
+def plan_full_margin(account: int, symbol: str, side: str, lot: float,
+                     n: int, event: dict, dpips: float | None = None) -> dict:
+    """Backward-compatible alias: `n` market positions on one side.
+
+    The unified news API is `plan_event()`, where a plan is either a fixed
+    number of market positions or `mode="full_margin"` (open until the
+    broker answers not enough money).  Old callers that pass a count keep
+    their fixed-count behaviour; `dpips` is accepted and ignored.
+    """
+    return plan_event(account, symbol, lot, side, "orders", n, event)
+
+
 def cancel_full_margin(pid: str) -> dict:
-    """Cancel a full-margin plan that has not fired yet."""
-    with _plans_lock:
-        plan = _plans.get(str(pid))
-        if plan is None:
-            raise ValueError("no such full-margin plan")
-        status = plan.get("status", "scheduled")
-        if status in ("fired", "firing", "closing", "closed", "placed"):
-            raise ValueError(f"plan {pid} already {status} - nothing to cancel")
-        plan["status"] = "cancelled"
-    ev = _cancels.get(str(pid))
-    if ev is not None:
-        ev.set()
-    _save()
-    return _public(plan)
+    """Backward-compatible alias for cancel() - same no-cancel-after-fire rule."""
+    return cancel(pid)
 
 
 def cancel(pid: str) -> dict:
@@ -805,8 +776,12 @@ def cancel(pid: str) -> dict:
         if plan is None:
             raise ValueError("no such news plan")
         status = plan.get("status", "scheduled")
-        if status in ("fired", "firing", "closing", "closed", "placed"):
-            raise ValueError(f"plan {pid} already {status} - nothing to cancel")
+        if (plan.get("fired_ms") or plan.get("fire_started_ms")
+                or status in ("fired", "firing", "closing", "closed",
+                              "placed")):
+            raise ValueError(
+                f"plan {pid} already fired - nothing to cancel; the mandatory "
+                f"closer still runs at T+5 s")
         plan["status"] = "cancelled"
     ev = _cancels.get(str(pid))
     if ev is not None:
@@ -815,8 +790,43 @@ def cancel(pid: str) -> dict:
     return _public(plan)
 
 
+def _prune() -> None:
+    """Forget finished plans older than a day (and any beyond the cap)."""
+    global _prune_ts
+    now_m = time.monotonic()
+    if now_m - _prune_ts < _PRUNE_INTERVAL_S:
+        return
+    _prune_ts = now_m
+    cutoff = _now_ms() - int(PLAN_HISTORY_S * 1000)
+    with _plans_lock:
+        active = 0
+        finished: list[tuple[int, str]] = []
+        for pid, plan in _plans.items():
+            if plan.get("status") in _ACTIVE_STATUSES:
+                active += 1
+                continue
+            stamp = (plan.get("closed_ms") or plan.get("fired_ms")
+                     or plan.get("created_ms") or 0)
+            try:
+                finished.append((int(stamp), pid))
+            except (TypeError, ValueError):
+                finished.append((0, pid))
+        drop = {pid for stamp, pid in finished if stamp and stamp <= cutoff}
+        over = active + len(finished) - PLAN_HISTORY_MAX
+        if over > 0:
+            finished.sort()
+            drop.update(pid for _stamp, pid in finished[:over])
+        for pid in drop:
+            _plans.pop(pid, None)
+            ev = _cancels.pop(pid, None)
+            if ev is not None:
+                ev.set()
+            _threads.pop(pid, None)
+
+
 def plans() -> list[dict]:
     _load()
+    _prune()
     with _plans_lock:
         rows = [_public(p) for p in _plans.values()]
     rows.sort(key=lambda r: r["event_ms"])
@@ -834,7 +844,14 @@ def start() -> None:
                                           "closing")]
     for plan in pending:
         pid = plan["id"]
+        started = bool(plan.get("fired_ms") or plan.get("fire_started_ms"))
         if plan["event_ms"] + int(CLOSE_LAG_S * 1000) <= now:
+            if started:
+                # The entry already went in (or was in flight) before the
+                # restart.  The mandatory closer must still run now.
+                _arm(pid)
+                armed += 1
+                continue
             _update(pid, status="expired",
                     detail="release passed while the app was down")
             continue

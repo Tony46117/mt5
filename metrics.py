@@ -126,36 +126,66 @@ def open_trades(account: int) -> list[dict]:
         return list(obs._open.get(account, {}).values())
     return []
 
+# The dashboard and panel poll these on every request (the panel alone at
+# up to 600/min), and each call used to json-decode the SAME kv blobs again
+# (closed trades up to MT5_MAX_CLOSED_TRADES rows, equity curve up to
+# MT5_MAX_EQUITY_SAMPLES points) - tens of milliseconds of GIL time per
+# request in the same process that has to fire orders.  One memo per
+# account, refreshed on the observer's own polling cadence, keeps the
+# numbers identical (the observer is the only writer) and the poll cheap.
+SNAPSHOT_TTL_S = max(0.1, min(1.0, POLL))
+_SNAPSHOT: dict[int, tuple[float, dict, dict, list]] = {}
+_SNAPSHOT_LOCK = threading.Lock()
+
+
+def _snapshot(account: int) -> tuple[dict, dict, list]:
+    """(stats, pairs, equity_curve) for `account`, memoized for one poll."""
+    hit = _SNAPSHOT.get(account)
+    now = time.monotonic()
+    if hit is not None and now - hit[0] < SNAPSHOT_TTL_S:
+        return hit[1], hit[2], hit[3]
+    with _SNAPSHOT_LOCK:
+        hit = _SNAPSHOT.get(account)
+        now = time.monotonic()
+        if hit is not None and now - hit[0] < SNAPSHOT_TTL_S:
+            return hit[1], hit[2], hit[3]
+        closed = closed_trades(account)
+        opened = open_trades(account)
+        wins = sum(1 for t in closed if t["net"] > 0)
+        losses = sum(1 for t in closed if t["net"] < 0)
+        net = round(sum(t["net"] for t in closed), 2)
+        total = len(closed)
+        counts: dict[str, int] = {}
+        for t in closed:
+            counts[t["symbol"]] = counts.get(t["symbol"], 0) + 1
+        for t in opened:
+            counts[t["symbol"]] = counts.get(t["symbol"], 0) + 1
+        pairs = dict(sorted(counts.items(), key=lambda kv: -kv[1]))
+        st = {
+            "trades_taken": total + len(opened),
+            "open": len(opened),
+            "closed": total,
+            "wins": wins,
+            "losses": losses,
+            "winrate": round(100.0 * wins / total, 1) if total else 0.0,
+            "net_closed": net,
+            "pairs": pairs,
+        }
+        curve = _load(f"equity_curve_{account}", [])
+        _SNAPSHOT[account] = (now, st, pairs, curve)
+        return st, pairs, curve
+
+
 def pairs_traded(account: int) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for t in closed_trades(account):
-        counts[t["symbol"]] = counts.get(t["symbol"], 0) + 1
-    for t in open_trades(account):
-        counts[t["symbol"]] = counts.get(t["symbol"], 0) + 1
-    return dict(sorted(counts.items(), key=lambda kv: -kv[1]))
+    return dict(_snapshot(account)[1])
 
 def stats(account: int) -> dict:
-    closed = closed_trades(account)
-    opened = open_trades(account)
-    wins = sum(1 for t in closed if t["net"] > 0)
-    losses = sum(1 for t in closed if t["net"] < 0)
-    net = round(sum(t["net"] for t in closed), 2)
-    total = len(closed)
-    return {
-        "trades_taken": total + len(opened),
-        "open": len(opened),
-        "closed": total,
-        "wins": wins,
-        "losses": losses,
-        "winrate": round(100.0 * wins / total, 1) if total else 0.0,
-        "net_closed": net,
-        "pairs": pairs_traded(account),
-    }
+    return dict(_snapshot(account)[0])
 
 def equity_curve(account: int, max_points: int = 240) -> list[list]:
-    curve = _load(f"equity_curve_{account}", [])
+    curve = _snapshot(account)[2]
     if len(curve) <= max_points:
-        return curve
+        return list(curve)
     step = len(curve) / max_points
     return [curve[int(i * step)] for i in range(max_points)]
 

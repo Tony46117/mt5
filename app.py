@@ -24,6 +24,7 @@ from spot import read_spots, feed_age, term_running, read_header, resolve_symbol
 from executor import start_scheduler, sender_for
 from monitor import read_positions, account_info
 import stopexe as stopexe_mod
+import marketexe
 import metrics
 import broker_prober
 import account_engine
@@ -160,7 +161,8 @@ def health():
             login = str(acc.get("login", ""))
             server = str(acc.get("server", ""))
             if login and server:
-                ap = config.access_point_for(server)
+                from config import access_point_for
+                ap = access_point_for(server)
                 health["components"][f"access_point_{inst}"] = {
                     "login": login,
                     "server": server,
@@ -282,13 +284,20 @@ def api_fullmargin_plan():
         return _fail("side must be BUY or SELL")
     try:
         lot = float(d.get("lot", 0))
-        n = int(d.get("n", d.get("orders", 1)))
     except (TypeError, ValueError):
-        return _fail("bad lot / orders")
+        return _fail("bad lot")
     if not 0 < lot <= 100:
         return _fail("lot out of range")
-    if not 1 <= n <= 50:
-        return _fail("orders must be 1..50")
+    mode = str(d.get("mode") or "full_margin").lower()
+    if mode not in ("orders", "full_margin"):
+        return _fail("mode must be orders or full_margin")
+    try:
+        positions = int(d.get("positions",
+                              d.get("n", d.get("orders", 1))) or 1)
+    except (TypeError, ValueError):
+        return _fail("bad positions")
+    if mode == "orders" and not 1 <= positions <= marketexe.MAX_POSITIONS:
+        return _fail(f"positions must be 1..{marketexe.MAX_POSITIONS}")
     event = d.get("event") or {}
     if not isinstance(event, dict) or not event:
         return _fail("event is required (pick one from the calendar)")
@@ -308,18 +317,19 @@ def api_fullmargin_plan():
     if lot_err:
         return _fail(lot_err)
     try:
-        plan = news_mod.plan_full_margin(account, symbol, side, lot, n, event,
-                                         dpips=stopexe_mod.STOPEXE_DISTANCE_PIPS)
+        plan = news_mod.plan_event(account, symbol, lot, side, mode,
+                                   positions, event)
     except ValueError as exc:
         return _fail(str(exc))
     except Exception as exc:
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
-    side = str(plan.get("side", ""))
+    size = ("FULL MARGIN" if plan["mode"] == "full_margin"
+            else f"{plan['positions']}x{plan['lot']:g}")
     return _ok({"plan": plan,
                 "detail": f"full-margin plan #{plan['id']} armed for {plan['symbol']} "
-                          f"{plan['orders']}x{plan['lot']:g} {side} at "
+                          f"{plan['side']} {size} at "
                           f"{at:%H:%M:%S} UTC (T-5 s, market) - closer ON at T+5 s"})
 
 
@@ -331,7 +341,7 @@ def api_fullmargin_cancel():
     if not pid:
         return _fail("id is required")
     try:
-        plan = news_mod.cancel_full_margin(pid)
+        plan = news_mod.cancel(pid)
     except ValueError as exc:
         return _fail(str(exc))
     return _ok({"plan": plan, "detail": f"full-margin plan #{pid} cancelled"})
@@ -779,10 +789,35 @@ def api_news_plans():
                     "plans": news_mod.plans()})
 
 
+@app.get("/api/news/margin")
+@rate_limit(max_requests=300, window=60)
+def api_news_margin():
+    """Preview how many `lot`-sized positions full margin would open."""
+    try:
+        account = int(request.args.get("account", 0))
+        lot = float(request.args.get("lot", 0))
+    except (TypeError, ValueError):
+        return _fail("bad account / lot")
+    if account not in (1, 2):
+        return _fail("account must be 1 or 2")
+    if not 0 < lot <= 100:
+        return _fail("lot out of range")
+    symbol = str(request.args.get("symbol", "")).strip()
+    if not symbol:
+        return _fail("symbol is required")
+    side = str(request.args.get("side", "BUY")).upper()
+    if side not in ("BUY", "SELL"):
+        return _fail("side must be BUY or SELL")
+    try:
+        return _ok(marketexe.estimate_positions(account, symbol, side, lot))
+    except Exception as exc:
+        return _fail(f"margin estimate unavailable: {exc}", code=503)
+
+
 @app.post("/api/news/plan")
 @rate_limit(max_requests=30, window=60)
 def api_news_plan():
-    """Arm an event: buy stops + sell stops at T-5 s, flat at T+5 s."""
+    """Arm an event: market BUY or SELL at T-5 s, mandatory flat at T+5 s."""
     d = request.get_json(silent=True) or {}
     try:
         account = int(d.get("account", 0))
@@ -793,25 +828,21 @@ def api_news_plan():
     symbol = str(d.get("symbol", "")).strip()
     if not symbol:
         return _fail("symbol is required")
+    side = str(d.get("side", "")).upper()
+    if side not in ("BUY", "SELL"):
+        return _fail("side must be BUY or SELL (one direction per account)")
+    mode = str(d.get("mode", "orders")).lower()
+    if mode not in ("orders", "full_margin"):
+        return _fail("mode must be orders or full_margin")
     try:
         lot = float(d.get("lot", 0))
-        orders = int(d.get("orders", d.get("n", 1)))
-        buy = int(d.get("buy_orders", orders))
-        sell = int(d.get("sell_orders", orders))
-        dpips = float(d.get("distance_pips",
-                            stopexe_mod.STOPEXE_DISTANCE_PIPS))
+        positions = int(d.get("positions", d.get("orders", 1)) or 1)
     except (TypeError, ValueError):
-        return _fail("bad lot / orders / distance")
+        return _fail("bad lot / positions")
     if not 0 < lot <= 100:
         return _fail("lot out of range")
-    if not 1 <= orders <= 50:
-        return _fail("orders must be 1..50")
-    if not 0 <= buy <= 50 or not 0 <= sell <= 50:
-        return _fail("buy/sell orders must be 0..50 each")
-    if buy + sell <= 0:
-        return _fail("at least one buy or sell stop is required")
-    if not 0.5 <= dpips <= 100:
-        return _fail("distance must be 0.5..100 pips")
+    if mode == "orders" and not 1 <= positions <= marketexe.MAX_POSITIONS:
+        return _fail(f"positions must be 1..{marketexe.MAX_POSITIONS}")
     event = d.get("event") or {}
     if not isinstance(event, dict) or not event:
         return _fail("event is required (pick one from the calendar)")
@@ -831,20 +862,20 @@ def api_news_plan():
     if lot_err:
         return _fail(lot_err)
     try:
-        plan = news_mod.plan_event(account, symbol, lot, orders, event,
-                                   bool(d.get("closer")), dpips,
-                                   buy_orders=buy, sell_orders=sell)
+        plan = news_mod.plan_event(account, symbol, lot, side, mode,
+                                   positions, event)
     except ValueError as exc:
         return _fail(str(exc))
     except Exception as exc:
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
+    size = ("FULL MARGIN" if plan["mode"] == "full_margin"
+            else f"{plan['positions']}x{plan['lot']:g}")
     return _ok({"plan": plan,
                 "detail": f"news plan #{plan['id']} armed for {plan['symbol']} "
-                          f"{plan['orders']}x{plan['lot']:g} at "
-                          f"{at:%H:%M:%S} UTC (T-5 s)"
-                          + (" - closer ON at T+5 s" if plan["closer"] else "")})
+                          f"{plan['side']} {size} at {at:%H:%M:%S} UTC "
+                          f"(T-5 s) - closer ON at T+5 s"})
 
 
 @app.post("/api/news/cancel")
@@ -1432,6 +1463,15 @@ def api_stopexe():
     lot_err = _lot_check(account, lv["broker_symbol"], lot)
     if lot_err:
         return _fail(lot_err)
+    # NOTE: no second quote gate here.  `stopexe_levels` above (and again
+    # inside place_stopexe) already proves the tick from the live spot
+    # cache and raises "no live quote for <sym> (resolved broker symbol: ...)"
+    # with the reason when it really is missing.  A guard here called a
+    # helper that does not exist on the spot module, so the AttributeError
+    # was swallowed and EVERY StopExe request - XAUUSD and the other four
+    # pairs included - was rejected with "no live quote" while the quotes
+    # were on screen (observed on the panel as "REJECTED: no live quote for
+    # XAUUSD (resolved broker symbol: XAUUSD)").
     try:
         res = stopexe_mod.place_stopexe(account, symbol, lot, dpips, slpips,
                                         spread_cushion_pips=scush)
@@ -1439,6 +1479,7 @@ def api_stopexe():
         return _fail(str(exc))
     except Exception as exc:
         return _fail(str(exc), code=500)
+    log.info(f"stopexe place result account={account} {symbol!r}: {res.get('detail', '')!r}")
     return _ok(res)
 
 
