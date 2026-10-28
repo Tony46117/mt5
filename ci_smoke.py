@@ -121,7 +121,7 @@ def stopexe_defaults() -> None:
 
 
 def marketexe_defaults() -> None:
-    """News execution is plain market orders; full margin stops on 10019."""
+    """News execution is market orders; full margin auto-sizes to 5."""
     import executor
     import marketexe
     import spot
@@ -139,7 +139,7 @@ def marketexe_defaults() -> None:
     est = marketexe.estimate_positions(1, "XAUUSD", "BUY", 0.01)
     assert est["margin_per_lot"] == 800.0, est
     assert est["margin_per_position"] == 8.0, est
-    assert est["positions"] == 125, est
+    assert est["positions"] == 5, est
     assert est["margin_source"] == "formula", est
 
     class FakeMarginSender:
@@ -157,7 +157,21 @@ def marketexe_defaults() -> None:
     assert est["margin_source"] == "broker", est
     assert est["margin_per_lot"] == 1012.0, est
     assert est["margin_per_position"] == 101.2, est
-    assert est["positions"] == 9, est
+    assert est["positions"] == 5, est
+    assert est["full_margin"]["positions"] == 5, est
+    assert est["full_margin"]["lot"] == 0.19, est
+
+    funds["margin_free"] = 500.0
+    small = marketexe.full_margin_sizing(1, "XAUUSDc", "BUY")
+    assert small["positions"] == 5, small
+    assert small["lot"] == 0.09, small
+    assert small["margin_total"] <= 500.0, small
+
+    funds["margin_free"] = 42.0
+    small = marketexe.full_margin_sizing(1, "XAUUSDc", "BUY")
+    assert small["positions"] == 4, small
+    assert small["lot"] == 0.01, small
+    funds["margin_free"] = 1000.0
 
     class FakeSender:
         def __init__(self, capacity: int):
@@ -176,15 +190,23 @@ def marketexe_defaults() -> None:
                     rows.append((False, "retcode 10019 - not enough money"))
             return rows
 
-    fake = FakeSender(capacity=75)
+    fake = FakeSender(capacity=5)
     executor.sender_for = lambda account: fake
     spot.resolve_symbol = lambda symbol, account: symbol
-    marketexe.margin_per_lot = (
-        lambda account, symbol, side="BUY", meta=None, funds=None: 10.0)
-    out = marketexe.place_full_margin(1, "XAUUSD", "BUY", 0.10)
-    assert out["opened"] == 75, out
+    out = marketexe.place_full_margin(1, "XAUUSDc", "BUY", 0.10)
+    assert out["opened"] == 5, out
+    assert out["requested"] == 5, out
+    assert out["lot"] == 0.19, out
+    assert out["not_enough_money"] is False, out
+    assert fake.waves == [5], fake.waves
+
+    fake = FakeSender(capacity=3)
+    executor.sender_for = lambda account: fake
+    out = marketexe.place_full_margin(1, "XAUUSDc", "BUY", 0.10)
+    assert out["opened"] == 3, out
+    assert out["rejected"] == 2, out
     assert out["not_enough_money"] is True, out
-    assert fake.waves == [50, 50], fake.waves
+    assert fake.waves == [5], fake.waves
 
 
 def prober_catalogue_defaults() -> None:
@@ -340,8 +362,8 @@ def main() -> int:
 
         try:
             marketexe_defaults()
-            print("OK   marketexe <- news market orders, full margin stops "
-                  "on broker retcode 10019")
+            print("OK   marketexe <- market orders, full margin 5x auto-sized "
+                  "in one batch")
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"marketexe defaults: {exc}")
             print(f"FAIL marketexe <- {exc}", file=sys.stderr)

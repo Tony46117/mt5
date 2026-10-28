@@ -7,8 +7,9 @@ ForexFactory calendar, high impact by default with an opt-out toggle).
 Choosing an event and pressing TRADE opens market positions 5 s BEFORE the
 release - never stop orders, never limits.  Only one direction is allowed
 per account: choose BUY or SELL and either a fixed number of positions or
-FULL MARGIN.  Full margin keeps opening the chosen side until the broker
-itself answers "not enough money".
+FULL MARGIN.  Full margin auto-sizes to at most five positions from the
+broker's exact margin requirement; one concurrent batch is sent and there
+is no open-until-refused probing.
 
 The closer is mandatory.  Every position on that account is closed 5 s
 AFTER the release and the close is verified against the position book,
@@ -470,6 +471,9 @@ def _public(plan: dict) -> dict:
         "close_ms_taken": plan.get("close_taken_ms"),
         "opened": plan.get("opened"),
         "rejected": plan.get("rejected"),
+        "exec_lot": plan.get("exec_lot"),
+        "exec_positions": plan.get("exec_positions"),
+        "margin_source": plan.get("margin_source"),
         "tickets": plan.get("tickets", []),
     }
 
@@ -584,6 +588,11 @@ def _run(pid: str, cancel: threading.Event) -> None:
         _update(pid, status="armed", detail=out["detail"],
                 exec_ms=out["ms"], tickets=out["tickets"],
                 opened=out.get("opened"), rejected=out.get("rejected"),
+                exec_lot=out.get("lot", plan.get("exec_lot")),
+                exec_positions=out.get("requested",
+                                       plan.get("exec_positions")),
+                margin_source=out.get("margin_source",
+                                      plan.get("margin_source")),
                 fired_ms=_now_ms())
         _sleep_until(event_ts + CLOSE_LAG_S, cancel)
         if cancel.is_set():
@@ -686,7 +695,9 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
 
     `event` is the calendar row the panel selected (dt_ms/dt, title,
     currency, impact); it is copied into the plan so a later feed refresh
-    cannot change what was traded.  Only one side may be live on an
+    cannot change what was traded.  For `full_margin`, `lot` is only a
+    compatibility value: the real lot is auto-sized at T-5 s from free
+    margin and capped at five positions.  Only one side may be live on an
     account at a time - a BUY plan blocks a SELL plan until it closes.
     """
     _load()
@@ -772,9 +783,9 @@ def plan_full_margin(account: int, symbol: str, side: str, lot: float,
     """Backward-compatible alias: `n` market positions on one side.
 
     The unified news API is `plan_event()`, where a plan is either a fixed
-    number of market positions or `mode="full_margin"` (open until the
-    broker answers not enough money).  Old callers that pass a count keep
-    their fixed-count behaviour; `dpips` is accepted and ignored.
+    number of market positions or `mode="full_margin"` (auto-size to at
+    most five positions from exact margin).  Old callers that pass a count
+    keep their fixed-count behaviour; `dpips` is accepted and ignored.
     """
     return plan_event(account, symbol, lot, side, "orders", n, event)
 

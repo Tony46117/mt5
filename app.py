@@ -308,9 +308,10 @@ def api_fullmargin_plan():
                          f"on account {account} (trade_mode=0, retcode 10017)")
     except Exception:
         pass
-    lot_err = _lot_check(account, broker_sym, lot)
-    if lot_err:
-        return _fail(lot_err)
+    if mode == "orders":
+        lot_err = _lot_check(account, broker_sym, lot)
+        if lot_err:
+            return _fail(lot_err)
     try:
         plan = news_mod.plan_event(account, symbol, lot, side, mode,
                                    positions, event)
@@ -320,7 +321,7 @@ def api_fullmargin_plan():
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
-    size = ("FULL MARGIN" if plan["mode"] == "full_margin"
+    size = ("FULL MARGIN AUTO (max 5)" if plan["mode"] == "full_margin"
             else f"{plan['positions']}x{plan['lot']:g}")
     return _ok({"plan": plan,
                 "detail": f"full-margin plan #{plan['id']} armed for {plan['symbol']} "
@@ -786,7 +787,7 @@ def api_news_plans():
 @app.get("/api/news/margin")
 @rate_limit(max_requests=300, window=60)
 def api_news_margin():
-    """Preview how many `lot`-sized positions full margin would open."""
+    """Preview fixed-lot sizing and the auto full-margin plan (max 5)."""
     try:
         account = int(request.args.get("account", 0))
         lot = float(request.args.get("lot", 0))
@@ -852,9 +853,10 @@ def api_news_plan():
                          f"on account {account} (trade_mode=0, retcode 10017)")
     except Exception:
         pass
-    lot_err = _lot_check(account, broker_sym, lot)
-    if lot_err:
-        return _fail(lot_err)
+    if mode == "orders":
+        lot_err = _lot_check(account, broker_sym, lot)
+        if lot_err:
+            return _fail(lot_err)
     try:
         plan = news_mod.plan_event(account, symbol, lot, side, mode,
                                    positions, event)
@@ -864,7 +866,7 @@ def api_news_plan():
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
-    size = ("FULL MARGIN" if plan["mode"] == "full_margin"
+    size = ("FULL MARGIN AUTO (max 5)" if plan["mode"] == "full_margin"
             else f"{plan['positions']}x{plan['lot']:g}")
     return _ok({"plan": plan,
                 "detail": f"news plan #{plan['id']} armed for {plan['symbol']} "

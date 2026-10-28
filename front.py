@@ -1776,8 +1776,8 @@ refresh();setInterval(refresh,600);
    Earth borders (/api/news/map) and opens MARKET BUY or SELL positions
    5 s before the release (/api/news/plan).  Only one direction is allowed
    per account: either a fixed number of positions or FULL MARGIN, which
-   keeps opening until the broker says not enough money.  CLOSER is always
-   on and verifies the account is flat 5 s after the release. */
+   auto-sizes to at most five positions from exact broker margin.  CLOSER
+   is always on and verifies the account is flat 5 s after the release. */
 let NW={open:false,acc:1,idx:0,high:true,events:[],map:{},pending:{},
         quotes:{},quotesTs:0,quotesLoading:false,
         sel:{symbol:'',lot:0.01,side:'BUY',mode:'orders',positions:1},
@@ -1996,7 +1996,7 @@ function newsDefaultSymbol(){
     'placeholder="search the broker feed" value="'+esc(NW.sel.symbol||'')+
     '" oninput="newsPickSym()" onchange="newsPickSym()">'+
     '<datalist id="newsSymList">'+opts+'</datalist></div>'+
-   '<div class="fgroup"><label>Lot (each position)</label>'+
+   '<div class="fgroup"><label>Lot (fixed mode)</label>'+
     '<input id="newsLot" type="number" step="0.01" min="0.01" value="'+
     Number(NW.sel.lot||0.01).toFixed(2)+'" oninput="newsPickSym()"></div>'+
    '<div class="fgroup"><label>Direction · one per account</label>'+
@@ -2017,16 +2017,34 @@ function newsDefaultSymbol(){
       'onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\')newsSetMode(\\'full_margin\\')">'+
       '<span class="so-top"><span class="so-dot"></span>FULL MARGIN</span>'+
       '<span class="so-body"><span class="so-val" id="newsMax">'+newsMarginText()+'</span>'+
-       '<span class="so-sub">opens until the broker says not enough money</span></span></div>'+
+       '<span class="so-sub">auto-sizes up to 5 positions · one batch</span></span></div>'+
     '</div></div>'
+}
+function newsAutoLabel(){
+  const m=NW.margin,f=(m&&m.full_margin)||{};
+  if(!f.known||Number(f.positions||0)<1||Number(f.lot||0)<=0)return 'AUTO ≤5';
+  return Number(f.positions)+' × '+Number(f.lot).toFixed(2);
 }
 function newsMarginText(){
   const m=NW.margin;
   if(!m)return 'reading free margin...';
-  if(!m.known)return 'free margin unavailable - execution probes until the broker refuses';
-  return 'up to <b>'+Number(m.positions||0).toLocaleString('en-GB')+
-    '</b> positions · free '+fmt(m.free_margin,2)+' '+esc(m.currency||'')+
-    ' · ~'+fmt(m.margin_per_position,2)+' / position';
+  if(!m.known)return 'free margin unavailable - cannot auto-size';
+  const f=m.full_margin||{};
+  if(!f.known||Number(f.positions||0)<1||Number(f.lot||0)<=0)
+    return 'not enough free margin for the broker minimum lot';
+  return '<b>'+Number(f.positions)+' × '+fmt(f.lot,2)+'</b> positions · free '+
+    fmt(m.free_margin,2)+' '+esc(m.currency||'')+
+    ' · ~'+fmt(f.margin_per_position,2)+' / position';
+}
+function newsPlanSize(p){
+  const full=String(p.mode||'orders')==='full_margin';
+  if(!full)return ((p.positions!=null?p.positions:p.orders)+' × '+
+    Number(p.lot).toFixed(2));
+  if(p.fired_ms&&p.exec_positions!=null&&Number(p.exec_positions)>0){
+    return Math.max(0,Number(p.opened||0))+'/'+Number(p.exec_positions)+
+      ' × '+Number(p.exec_lot!=null?p.exec_lot:p.lot).toFixed(2);
+  }
+  return 'AUTO ≤5';
 }
 function newsPickSym(){
   const s=$id('newsSym'),l=$id('newsLot'),p=$id('newsOrdPos');
@@ -2096,7 +2114,7 @@ function newsPaintQuote(){
   const dig=(r.digits==null)?5:parseInt(r.digits,10);
   const spr=(r.ask&&r.bid)?(r.ask-r.bid).toFixed(dig):'-';
   const size=(NW.sel.mode==='full_margin')
-    ? 'FULL MARGIN' : (Number(NW.sel.positions||1)+'x');
+    ? newsAutoLabel() : (Number(NW.sel.positions||1)+'x');
   box.innerHTML='<span class="chip">BID <b>'+esc(r.bid)+'</b></span>'+
     '<span class="chip">ASK <b>'+(r.ask==null?'-':esc(r.ask))+'</b></span>'+
     '<span class="chip">SPREAD <b>'+esc(spr)+'</b></span>'+
@@ -2110,9 +2128,9 @@ function newsPaintTradeBtn(){
   const b=$id('newsTradeBtn');if(!b)return;
   const fm=NW.sel.mode==='full_margin';
   b.textContent='TRADE '+NW.sel.side+' '+
-    (fm?'FULL MARGIN':('x'+Number(NW.sel.positions||1)));
+    (fm?newsAutoLabel():('x'+Number(NW.sel.positions||1)));
   b.classList.toggle('fm',fm);
-  b.title=fm?'FULL MARGIN: opens '+NW.sel.side+' until the broker refuses, mandatory close at T+5 s'
+  b.title=fm?'FULL MARGIN: auto-sizes up to 5 positions from exact margin, one batch, mandatory close at T+5 s'
     :'fixed position count: opens at T-5 s, mandatory close at T+5 s'
 }
 async function newsTrade(){
@@ -2166,14 +2184,12 @@ function newsPaintPlans(){
     const bad=/fail|expired|cancel/.test(st);
     const ev=p.event||{};
     const side=String(p.side||'BUY').toUpperCase();
-    const size=(String(p.mode||'orders')==='full_margin')
-      ? ('FULL MARGIN'+(p.opened!=null?(' · '+p.opened+' opened'):''))
-      : ((p.positions!=null?p.positions:p.orders)+'x');
+    const size=newsPlanSize(p);
     const canCancel=!p.fired_ms&&['scheduled','arming'].indexOf(st)>=0;
     return '<div class="prow"><span class="st'+(bad?' bad':'')+'">'+esc(st)+
       '</span><span class="mono">'+esc(p.symbol)+'</span>'+
       '<span class="side '+esc(side)+'">'+esc(side)+'</span>'+
-      '<span class="mut">'+esc(size)+' x'+Number(p.lot).toFixed(2)+'</span>'+
+      '<span class="mut">'+esc(size)+'</span>'+
       '<span class="mut">'+esc(t.toLocaleTimeString('en-GB'))+'</span>'+
       '<span class="chip">CLOSER T+5s</span>'+
       '<span class="mut" style="flex:1;min-width:110px;overflow:hidden;'+
@@ -2511,17 +2527,20 @@ function renderSched(){
   if(FILTER==='ACTIVE')rows=rows.filter(s=>s.active);
   if(FILTER==='OFF')rows=rows.filter(s=>!s.active);
   rows=rows.slice().sort((a,b)=>String(a.next_fire||'').localeCompare(String(b.next_fire||'')));
-  const newsRows=NEWS_PLANS.map(p=>({
+  const newsRows=NEWS_PLANS.map(function(p){
+   const full=String(p.mode||'orders')==='full_margin';
+   const autoN=(full&&p.fired_ms&&p.exec_positions!=null)
+     ? (Math.max(0,Number(p.opened||0))+'/'+Number(p.exec_positions))
+     : 'AUTO ≤5';
+   return {
     id: 'news-'+p.id,
     news_id: String(p.id),
     news: true,
     account: p.account,
     pair: p.symbol,
     side: String(p.side||'BUY').toUpperCase(),
-    lot: p.lot,
-    n_positions: (String(p.mode||'orders')==='full_margin')
-      ? ('FULL MARGIN'+(p.opened!=null?(' · '+p.opened):''))
-      : (p.positions!=null?p.positions:p.orders),
+    lot: (full&&p.exec_lot!=null)?p.exec_lot:p.lot,
+    n_positions: full?autoN:(p.positions!=null?p.positions:p.orders),
     exec_h: '', exec_m: '', exec_s: '',
     close_h: '', close_m: '', close_s: '',
     next_fire: p.event_ms?new Date(Number(p.event_ms)).toISOString():'',
@@ -2531,7 +2550,8 @@ function renderSched(){
     closer: p.closer||false,
     cancellable: !p.fired_ms && ['scheduled','arming'].indexOf(
       String(p.status||'scheduled'))>=0,
-  })).filter(s=>FILTER==='ALL'||(FILTER==='ACTIVE'?s.active:!s.active));
+   };
+  }).filter(s=>FILTER==='ALL'||(FILTER==='ACTIVE'?s.active:!s.active));
   window.__retryState={};
   for(const s of rows)if(s.slot_retry)window.__retryState[s.id]=s.slot_retry;
   if(!rows.length&&newsRows.length===0){$id('schedTbl').innerHTML='<div class="empty">'+
