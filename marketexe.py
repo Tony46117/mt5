@@ -36,6 +36,10 @@ MARKET_BATCH = 50
 # probes until the broker refuses, so this only guards runaway loops.
 FULL_MARGIN_MAX_POSITIONS = 20000
 MAX_POSITIONS = 500
+_BROKER_MARGIN_TTL = 60.0
+_BROKER_MARGIN_RETRY = 60.0
+_broker_margin_cache: dict[tuple, tuple[float, float, str]] = {}
+_broker_margin_miss: dict[tuple, float] = {}
 _NOT_ENOUGH = ("10019", "not enough money", "insufficient funds",
                "no money", "not enough free margin")
 
@@ -145,29 +149,95 @@ def symbol_meta(account: int, symbol: str) -> dict:
     return info
 
 
-def margin_per_lot(account: int, symbol: str, side: str = "BUY",
-                   meta: dict | None = None,
-                   funds: dict | None = None) -> float:
-    """Estimated initial margin for one lot, in the account currency."""
-    meta = symbol_meta(account, symbol) if meta is None else meta
-    funds = account_funds(account) if funds is None else funds
-    lev = funds.get("leverage") or 0
+def _value_per_price(meta: dict) -> float:
+    tick_value = _f(meta.get("tick_value")) or 0.0
+    tick_size = _f(meta.get("tick_size")) or 0.0
+    if tick_size > 0 and tick_value > 0:
+        return tick_value / tick_size
+    return _f(meta.get("contract_size")) or 0.0
+
+
+def _broker_margin_rate(account: int, broker_symbol: str, side: str,
+                        meta: dict) -> tuple[float, str] | None:
+    """Initial-margin rate from the EA's OrderCalcMargin, cached briefly.
+
+    The rate multiplies `price * value_per_price` to give margin in the
+    account currency.  It captures broker-specific symbol margins (HFM's
+    cent EURUSD is 1:400 while its standard EURUSD is ~1:30) that a single
+    account-leverage formula cannot.  Old EAs answer "unknown cmd" and the
+    formula remains the fallback.
+    """
+    key = (int(account), str(broker_symbol), str(side).upper())
+    now = time.monotonic()
+    hit = _broker_margin_cache.get(key)
+    if hit and now - hit[0] < _BROKER_MARGIN_TTL:
+        return hit[1], hit[2]
+    if _broker_margin_miss.get(key, 0.0) > now:
+        return None
+    try:
+        from executor import sender_for
+        lot = _f(meta.get("volume_min")) or 1.0
+        if lot <= 0:
+            lot = 1.0
+        ok, detail = sender_for(int(account)).send(
+            "MARGIN", str(broker_symbol), str(side).upper(), f"{lot:.2f}",
+            timeout=1.5)
+        parts = str(detail).split("|")
+        margin = _f(parts[0]) if ok and parts else None
+        price = _f(parts[1]) if len(parts) > 1 else None
+        live_vpp = 0.0
+        if len(parts) > 8:
+            live_tv, live_ts = _f(parts[7]) or 0.0, _f(parts[8]) or 0.0
+            if live_tv > 0 and live_ts > 0:
+                live_vpp = live_tv / live_ts
+        if live_vpp <= 0:
+            live_vpp = _value_per_price(meta)
+        if (not ok or margin is None or margin <= 0 or price is None
+                or price <= 0 or live_vpp <= 0):
+            _broker_margin_miss[key] = now + _BROKER_MARGIN_RETRY
+            return None
+        rate = margin / (lot * price * live_vpp)
+        note = (f"broker OrderCalcMargin {margin:.4g} "
+                f"{parts[3] if len(parts) > 3 else ''} "
+                f"for {lot:g} lot @ {price:g}")
+        _broker_margin_cache[key] = (now, rate, note)
+        return rate, note
+    except Exception as exc:
+        log.debug(f"marketexe: broker margin unavailable: {exc}")
+        _broker_margin_miss[key] = now + _BROKER_MARGIN_RETRY
+        return None
+
+
+def _margin_per_lot_detail(account: int, symbol: str, side: str,
+                           meta: dict, funds: dict) -> tuple[float, str, str]:
     price = _f(meta.get("ask" if str(side).upper() == "BUY" else "bid"))
     if price is None or price <= 0:
         price = _f(meta.get("bid")) or _f(meta.get("ask")) or 0.0
-    tick_value = _f(meta.get("tick_value")) or 0.0
-    tick_size = _f(meta.get("tick_size")) or 0.0
-    contract = _f(meta.get("contract_size")) or 0.0
-    value_per_price = (tick_value / tick_size
-                       if tick_size > 0 and tick_value > 0 else 0.0)
-    if value_per_price <= 0:
-        value_per_price = contract
+    value_per_price = _value_per_price(meta)
     if value_per_price <= 0 or price <= 0:
-        return 0.0
+        return 0.0, "none", "no price or tick economics"
+    broker = str(meta.get("broker_symbol") or symbol)
+    exact = _broker_margin_rate(account, broker, side, meta)
+    if exact:
+        return value_per_price * price * exact[0], "broker", exact[1]
+    lev = funds.get("leverage") or 0
     notional = value_per_price * price
-    if lev and lev > 0:
-        return notional / float(lev)
-    return notional
+    if lev and float(lev) > 0:
+        return notional / float(lev), "formula", "account leverage fallback"
+    return notional, "formula", "no leverage - full notional fallback"
+
+
+def margin_per_lot(account: int, symbol: str, side: str = "BUY",
+                   meta: dict | None = None,
+                   funds: dict | None = None) -> float:
+    """Initial margin for one lot, in the account currency.
+
+    Asks the EA's OrderCalcMargin first; the leverage formula is only the
+    fallback when the EA is old/unreachable.
+    """
+    meta = symbol_meta(account, symbol) if meta is None else meta
+    funds = account_funds(account) if funds is None else funds
+    return _margin_per_lot_detail(account, symbol, side, meta, funds)[0]
 
 
 def estimate_positions(account: int, symbol: str, side: str, lot: float,
@@ -177,7 +247,8 @@ def estimate_positions(account: int, symbol: str, side: str, lot: float,
     funds = account_funds(account) if funds is None else funds
     meta = symbol_meta(account, symbol) if meta is None else meta
     lot = float(lot)
-    per_lot = margin_per_lot(account, symbol, side, meta, funds)
+    per_lot, source, note = _margin_per_lot_detail(
+        account, symbol, side, meta, funds)
     per_pos = per_lot * lot
     free = funds.get("margin_free")
     out = {
@@ -194,6 +265,8 @@ def estimate_positions(account: int, symbol: str, side: str, lot: float,
         "currency": funds.get("currency", ""),
         "margin_per_lot": round(per_lot, 2) if per_lot else 0.0,
         "margin_per_position": round(per_pos, 2) if per_pos else 0.0,
+        "margin_source": source,
+        "margin_note": note,
         "positions": 0,
         "max_positions": FULL_MARGIN_MAX_POSITIONS,
     }

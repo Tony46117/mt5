@@ -1,6 +1,6 @@
 
 #property copyright "spot bridge"
-#property version   "1.80"
+#property version   "1.81"
 
 #define SPOT_FILE    "spots.csv"
 #define TRADES_FILE  "trades.csv"
@@ -1542,6 +1542,50 @@ void ExecuteLine(string line)
                   " failed " + IntegerToString(delfail));
         return;
        }
+     }
+
+   if(cmd == "MARGIN" && k >= 5)
+     {
+      string sym = p[2];
+      if(!SymbolSelect(sym, true))
+        {
+         AppendOut(id, "ERR", "unknown symbol " + sym);
+         return;
+        }
+
+      string sidestr = p[3];
+      StringToUpper(sidestr);
+      long otype = (sidestr == "SELL") ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+      double vol = StringToDouble(p[4]);
+      int dg = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      double price = (otype == ORDER_TYPE_BUY)
+                     ? SymbolInfoDouble(sym, SYMBOL_ASK)
+                     : SymbolInfoDouble(sym, SYMBOL_BID);
+      if(vol <= 0.0 || price <= 0.0)
+        {
+         AppendOut(id, "ERR", "bad volume or no quote");
+         return;
+        }
+
+      double margin = 0.0;
+      if(!OrderCalcMargin((ENUM_ORDER_TYPE)otype, sym, vol, price, margin))
+        {
+         AppendOut(id, "ERR", "OrderCalcMargin failed " +
+                   IntegerToString(GetLastError()));
+         return;
+        }
+
+      AppendOut(id, "OK",
+                DoubleToString(margin, 8) + "|" +
+                DoubleToString(price, dg) + "|" +
+                IntegerToString(AccountInfoInteger(ACCOUNT_LEVERAGE)) + "|" +
+                AccountInfoString(ACCOUNT_CURRENCY) + "|" +
+                DoubleToString(SymbolInfoDouble(sym, SYMBOL_MARGIN_INITIAL), 8) + "|" +
+                DoubleToString(SymbolInfoDouble(sym, SYMBOL_MARGIN_MAINTENANCE), 8) + "|" +
+                DoubleToString(SymbolInfoDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE), 8) + "|" +
+                DoubleToString(SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE), 8) + "|" +
+                DoubleToString(SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE), 8));
+      return;
      }
 
    if(cmd == "PROBE" && k >= 3)

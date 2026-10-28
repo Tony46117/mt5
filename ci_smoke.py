@@ -134,10 +134,30 @@ def marketexe_defaults() -> None:
             "tick_value": 1.0, "tick_size": 0.01, "contract_size": 100.0}
     marketexe.account_funds = lambda account: dict(funds)
     marketexe.symbol_meta = lambda account, symbol: dict(meta)
+    exact_rate = marketexe._broker_margin_rate
+    marketexe._broker_margin_rate = lambda *a, **k: None
     est = marketexe.estimate_positions(1, "XAUUSD", "BUY", 0.01)
     assert est["margin_per_lot"] == 800.0, est
     assert est["margin_per_position"] == 8.0, est
     assert est["positions"] == 125, est
+    assert est["margin_source"] == "formula", est
+
+    class FakeMarginSender:
+        def send(self, *args, **kwargs):
+            return True, "10.12|4000|400|USC|0|0|1|1|0.01"
+
+    meta.update({"broker_symbol": "XAUUSDc", "tick_value": 1.0,
+                 "tick_size": 0.01, "contract_size": 1.0,
+                 "volume_min": 0.01})
+    marketexe._broker_margin_rate = exact_rate
+    marketexe._broker_margin_cache.clear()
+    marketexe._broker_margin_miss.clear()
+    executor.sender_for = lambda account: FakeMarginSender()
+    est = marketexe.estimate_positions(1, "XAUUSDc", "BUY", 0.1)
+    assert est["margin_source"] == "broker", est
+    assert est["margin_per_lot"] == 1012.0, est
+    assert est["margin_per_position"] == 101.2, est
+    assert est["positions"] == 9, est
 
     class FakeSender:
         def __init__(self, capacity: int):
