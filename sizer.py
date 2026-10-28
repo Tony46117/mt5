@@ -24,17 +24,16 @@ What it answers per symbol:
   * USD equivalent of the balance (enhanced converter: USC cents, KES via
     live USDKES, any other ISO code via live XXXUSD / USDXXX, static fallback)
 
-Margin formula (primary, exact for MT5):
+Margin formula (estimate; the broker's OrderCalcMargin is authoritative):
 
     margin_per_lot = price * tick_value / tick_size / leverage
 
-because one full price point of profit is tick_value/tick_size in deposit
-currency for `contract` units, scaled to the full notional `price`.  This is
-identical to contract * base_to_account / leverage for forex, but needs no
-base/quote parsing and works for gold, indices and CFDs too - as long as the
-broker reported a live tick_value/tick_size (EA v1.73+).  Older EAs omit them:
-then we fall back to contract * base_to_account / leverage using live spots
-(see _fallback_margin), clearly marked as "fallback".
+This is exact only when the symbol uses the account's headline leverage.
+Brokers often give standard symbols a different margin rate (HFM: cent
+XAUUSDc 1:400 but standard XAUUSD 1:200 and standard FX ~1:30), so news
+full-margin sizing asks the EA for OrderCalcMargin and uses that rate.
+This table remains a no-round-trip estimate; `_fallback_margin` covers
+catalogues that predate tick economics (EA v1.73-).
 
 Funds basis: balance by default (as requested); --funds equity|free switches
 to equity or free margin.  Free margin is what the broker will actually check,
