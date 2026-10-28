@@ -2022,7 +2022,8 @@ function newsDefaultSymbol(){
 }
 function newsAutoLabel(){
   const m=NW.margin,f=(m&&m.full_margin)||{};
-  if(!f.known||Number(f.positions||0)<1||Number(f.lot||0)<=0)return 'AUTO ≤5';
+  if(!m||!m.known||!f.known)return 'AUTO ≤5';
+  if(Number(f.positions||0)<1||Number(f.lot||0)<=0)return 'NO FIT';
   return Number(f.positions)+' × '+Number(f.lot).toFixed(2);
 }
 function newsMarginText(){
