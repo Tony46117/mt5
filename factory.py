@@ -78,23 +78,16 @@ def _ensure_runtime_deps() -> None:
     """
     if os.environ.get("FACTORY_NO_AUTOINSTALL"):
         return
+    from importlib.util import find_spec
     missing: list[str] = []
-    try:
-        import PIL  # noqa: F401
-    except Exception:
-        missing.append("pillow")
-    try:
-        import numpy  # noqa: F401
-    except Exception:
-        missing.append("numpy")
-    try:
-        import requests  # noqa: F401
-    except Exception:
-        missing.append("requests")
-    try:
-        import shapely  # noqa: F401
-    except Exception:
-        missing.append("shapely")
+    for module, package in (("PIL", "pillow"), ("numpy", "numpy"),
+                            ("requests", "requests"), ("shapely", "shapely")):
+        try:
+            found = find_spec(module) is not None
+        except (ImportError, ValueError):
+            found = False
+        if not found:
+            missing.append(package)
     if not missing:
         return
     try:
@@ -138,10 +131,10 @@ except Exception:
 
 
 def _have_shapely() -> bool:
+    from importlib.util import find_spec
     try:
-        import shapely  # noqa: F401
-        return True
-    except Exception:
+        return find_spec("shapely") is not None
+    except (ImportError, ValueError):
         return False
 
 
@@ -831,7 +824,6 @@ def build_accurate_dots(
                 lon += step
             lat += step
             row += 1
-        import numpy as _np  # placeholder (unreachable without numpy)
         dla, dlo = dla_list, dlo_list  # type: ignore
     ccy_geo = _ccy_unions(paths["cty"])  # type: ignore
     labels: list[str | None] = [None] * len(dla)
@@ -1290,7 +1282,6 @@ else:
 def _project_line(lats, lons, lon0: float, lat0: float):
     """Project a polyline sample -> (x, y, cos_c) unit-space arrays."""
     la0 = np.radians(np.float32(lat0))
-    lo0 = np.radians(np.float32(lon0))
     la = np.radians(np.asarray(lats, dtype=np.float32))
     dlo = np.radians(np.asarray(lons, dtype=np.float32) - np.float32(lon0))
     sla, cla = np.sin(la), np.cos(la)

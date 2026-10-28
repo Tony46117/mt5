@@ -192,7 +192,6 @@ def equity_curve(account: int, max_points: int = 240) -> list[list]:
 _observer: MetricsObserver | None = None
 
 def is_running() -> bool:
-    global _observer
     return _observer is not None and _observer.is_alive()
 
 def start_observer() -> MetricsObserver:

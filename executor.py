@@ -272,11 +272,11 @@ class SendCommand:
                     trade_allowed = head.get('account_trade_allowed', '1')
                     mql_allowed = head.get('mql_allowed', '1')
                     if trade_allowed == '0':
-                        msg.append(f" -- account_trade_allowed=0 "
-                                   f"(server blocked trading on this account)")
+                        msg.append(" -- account_trade_allowed=0 "
+                                   "(server blocked trading on this account)")
                     if mql_allowed == '0':
-                        msg.append(f" -- mql_allowed=0 "
-                                   f"(EA/automated trading blocked on this account)")
+                        msg.append(" -- mql_allowed=0 "
+                                   "(EA/automated trading blocked on this account)")
                     # If the error was "unknown symbol", list available symbols
                     spots = read_spots()
                     known = sorted(s for s, v in spots.items() if v[0])
@@ -491,7 +491,7 @@ def print_diagnosis(inst: int) -> None:
         print(f"  broker feed has {len(syms)} symbols; first 12: "
               f"{', '.join(syms[:12])}")
     else:
-        print(f"  broker feed: no symbols available")
+        print("  broker feed: no symbols available")
     print()
 
 def _open_count(acc: int, pair: str | None) -> int | None:

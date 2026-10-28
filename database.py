@@ -26,7 +26,6 @@ _sqlite_lock = threading.Lock()
 
 if USE_POSTGRES:
     try:
-        import psycopg2
         from psycopg2 import pool
         from psycopg2.extras import RealDictCursor
         log.info(f"Using PostgreSQL: {DATABASE_URL.split('@')[-1]}")
@@ -161,7 +160,6 @@ def _migrate() -> None:
             if "ms" not in cols:
                 cur.execute("ALTER TABLE fired ADD COLUMN ms REAL")
 
-        ph = "%s" if USE_POSTGRES else "?"
         act = "TRUE" if USE_POSTGRES else "1"
         deact = "FALSE" if USE_POSTGRES else "0"
         grp = ("account, pair, side, lot, n_positions, "

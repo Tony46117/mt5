@@ -13,7 +13,7 @@ from config import setup_logging
 from spot import (
     BOLD, DIM, RESET, GREEN, RED, YELLOW, read_accounts, pick_terminal, read_header, scan_terminals,
     ensure_terminal, restart_terminal, install_script, setup_terminal2,
-    compiled_paths, wait_for_bridge, term_running, feed_age, WINEPREFIX, MT5_DIR2,
+    compiled_paths, term_running, feed_age, WINEPREFIX, MT5_DIR2, TERMINALS,
 )
 
 log = setup_logging(__name__)

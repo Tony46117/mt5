@@ -91,7 +91,8 @@ shortcut (`setup`, `run`, `stop`, `docker`, `logs`, `shell`, `down`,
 | `spot.py`       | Terminal lifecycle (launch, stop, restart, minimal one-chart boot), start-config generation and credential scrubbing, feed readers. |
 | `bridge.py`     | Supervisor screen. Concurrent boot of both terminals, feed/watchdog auto-heal, hot account switching, antidetect scrubbing. |
 | `executor.py`   | The only way Python trades. `SendCommand` file protocol, batched concurrent orders, `FutureTradeScheduler` with CAS claims, fire-latency control, 500 ms retries. |
-| `app.py`        | Flask web panel (port 8000): manual trading buttons, pending-order ticket, schedule management, health endpoint. Also runs the scheduler. The app never places a trade on its own - orders only ever come from an explicit click or a schedule. |
+| `app.py`        | Flask web panel (port 8000): manual trading buttons, pending-order ticket, schedule management, news plans, health endpoint. Also runs the schedule executor, metrics observer, broker prober and news closer. Orders only ever come from an explicit click, a stored schedule or an explicitly armed news plan. |
+| `factory.py`    | ForexFactory calendar fetch, Natural Earth geometry and the browser Factory HUD data (globe dots, borders, country centres). `app.py` imports it for `/factory`, `/api/factory/*` and the news map; the standalone tkinter HUD is optional. |
 | `marketexe.py`  | Concurrent market-order waves and full-margin execution. The news trader uses it to open one direction per account (fixed count or until the broker returns "not enough money"), with no pending stops or limits. |
 | `close.py`      | Database-free concurrent close of all positions (one atomic `CLOSEALL` per terminal). |
 | `monitor.py`    | Dual-account live dashboard: open positions only, strict identity checks, no event log. |
@@ -104,7 +105,7 @@ shortcut (`setup`, `run`, `stop`, `docker`, `logs`, `shell`, `down`,
 | `run.sh`        | One-command launcher for the whole stack with full teardown on Ctrl+C. |
 | `install.sh`    | System bootstrap: packages, Wine prefix, MT5 install, venv, EA compilation. |
 | `Makefile`      | One-line shortcuts for setup/run/stop/docker/logs/shell - `make help` lists them. |
-| `front.py`      | Server-rendered HTML/CSS/JS for the dashboard and the trading panel. |
+| `front.py`      | Server-rendered HTML/CSS/JS for the dashboard, trading panel, scheduled trades and Factory HUD. |
 | `info.py`       | One-shot account/spread report for the logged-in accounts. |
 | `ms.py`         | Standalone terminal candlestick chart (not used by the stack). |
 | `make_bridge_tpl.py` | Installs the `Bridge.tpl` chart template into both terminals (run by `install.sh`). |
@@ -367,7 +368,8 @@ and `/api/schedule` call moves real money, so:
   origin only if an external dashboard genuinely needs it - never `*`.
 
 Starting `app.py` never places a trade by itself: every order originates
-from an explicit panel click or a schedule.
+from an explicit panel click, a stored schedule or an explicitly armed
+news plan.
 
 ## Troubleshooting
 
@@ -403,9 +405,10 @@ from an explicit panel click or a schedule.
 - **render** installs `requirements.txt`, byte-compiles every module, then
   boots `app.py` the way `run.sh` does (waitress, throwaway
   `MT5_MACHINE_KEY`) and requires `/`, `/panel`, `/scheduled`, `/factory`
-  and `/api/{dashboard,panel,spots,accounts}` to render. The panel must
-  also carry the current StopExe bracket and its button. The same check
-  runs locally: `python3 ci_smoke.py --port 8010`.
+  and the dashboard, panel, spots, accounts, news-plan and news-event
+  APIs to render. The panel must also carry the current StopExe bracket
+  and its button. The same check runs locally:
+  `python3 ci_smoke.py --port 8010`.
 - **publish** (main only, after `render`) builds the Dockerfile and
   pushes `ghcr.io/<owner>/<repo>:latest` plus a short-sha tag, so the
   image that ships is the commit that passed the render checks.

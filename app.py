@@ -20,7 +20,8 @@ from config import CONFIG, setup_logging, validate_config
 import front
 import database as db
 from info import snapshot
-from spot import read_spots, feed_age, term_running, read_header, resolve_symbol
+from spot import (read_spots, feed_age, term_running, read_header,
+                  resolve_symbol, read_accounts, pick_terminal)
 from executor import start_scheduler, sender_for
 from monitor import read_positions, account_info
 import stopexe as stopexe_mod
@@ -152,7 +153,6 @@ def health():
 
     for inst in (1, 2):
         try:
-            from monitor import read_accounts
             acc = read_accounts().get(inst, {})
             login = str(acc.get("login", ""))
             server = str(acc.get("server", ""))
@@ -208,7 +208,6 @@ def _system() -> dict:
     for inst in (1, 2):
         age = feed_age(inst)
         try:
-            from monitor import read_accounts, pick_terminal
             login = read_accounts().get(inst, {}).get("login", "")
             term = pick_terminal(login) if login else None
             h = read_header(term["trades_path"]) if term else {}
@@ -368,8 +367,7 @@ def api_fullmargin_quotes():
                   "access_point": "", "tradeable": False,
                   "stopexe_bracket": None, "note": ""}
     try:
-        from monitor import read_accounts
-        acc = read_accounts().get(str(account), {})
+        acc = read_accounts().get(account, {})
         server = str(acc.get("server", ""))
         out["server"] = server
         from config import access_point_for
@@ -1072,7 +1070,7 @@ def api_debug():
             "account1_keys": list(snap["accounts"].get("1", {}).keys()) if "1" in snap["accounts"] else [],
             "account2_keys": list(snap["accounts"].get("2", {}).keys()) if "2" in snap["accounts"] else [],
             "system": sys_info,
-            "python_version": "3.12",
+            "python_version": sys.version.split()[0],
         })
     except Exception as exc:
         log.error(f"/api/debug error: {exc}")

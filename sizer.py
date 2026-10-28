@@ -223,8 +223,8 @@ def usd_per_unit(currency: str, spots: dict | None = None) -> tuple[float | None
     else:
         spots = spots or {}
     # live XXXUSD (e.g. EURUSD for EUR, XAUUSD for XAU)
-    for quote in (f"{cur}USD", f"{cur}USD.Z", f"XAUUSD" if cur == "XAU" else "",
-                  f"XAGUSD" if cur == "XAG" else ""):
+    for quote in (f"{cur}USD", f"{cur}USD.Z", "XAUUSD" if cur == "XAU" else "",
+                  "XAGUSD" if cur == "XAG" else ""):
         if quote and quote in spots:
             mid = _spots_mid(spots, quote)
             if mid and mid > 0:
@@ -454,7 +454,6 @@ def _ensure_probed(inst: int) -> dict[str, dict]:
     except Exception:
         spots = {}
     try:
-        from broker_prober import get_prober
         from spot import read_accounts, pick_terminal, read_header
         ccy = ""
         try:
