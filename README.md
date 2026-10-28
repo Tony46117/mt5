@@ -73,7 +73,13 @@ shortcut (`setup`, `run`, `stop`, `docker`, `logs`, `shell`, `down`,
   schedule slot to the planned second with atomic slot claims (no
   double fires, no lost slots), concurrent per-terminal order batches,
   500 ms automatic retry on failed opens/closes, and automatic
-  open-then-close lifetimes.
+  open-then-close lifetimes. Every fire runs in its own thread, so a
+  batch on one account never delays a close or another account's slot.
+- Partial baskets are a success path: a 5-position plan that the broker
+  only fills 4 of still reports, tracks and auto-closes those 4. An
+  order whose ack was lost is confirmed against the broker's position
+  book before anything is re-sent, so a slow or noisy terminal cannot
+  duplicate positions or make a fill look like a failure.
 - Web trading panel on port 8000: buy/sell buttons execute directly
   through the exec channel with no database work on the hot path.
 - Credential hygiene: start-config login blocks are written 0600 and
@@ -304,7 +310,13 @@ paths and file ownership stay consistent.
   reports both. The
   executor fires opens to the planned second (commands are queued
   slightly ahead so fills land on the second), then closes them
-  automatically. 24/7 symbols (anything with `247`, Boom/Crash, Deriv
+  automatically. Schedules and their pending auto-closes live in the
+  database, so stopping the software never loses them: a slot that passed
+  while it was down is fired on the next start as long as the schedule's
+  own close time has not passed (a window that already closed is written
+  to the fired log as `missed` and retired), and a basket whose close
+  time arrives while the software is off is closed as soon as it is back.
+  24/7 symbols (anything with `247`, Boom/Crash, Deriv
   synthetics) fire on weekends without extra configuration; other
   symbols default to Monday-Friday and can be overridden with
   `MT5_TRADING_DAYS=0,1,2,3,4,5,6`.
@@ -322,7 +334,9 @@ paths and file ownership stay consistent.
   (BUY or SELL; never both on one account) and either a fixed position
   count or **FULL MARGIN**, which auto-sizes the largest step-aligned lot
   that fits at most five positions from the broker's exact margin. It
-  sends one concurrent batch instead of probing until retcode 10019. The **CLOSER**
+  sends one concurrent batch instead of probing until retcode 10019, and
+  keeps whatever that batch actually filled (margin can move between
+  sizing and fill) - a partial basket is not a failed entry. The **CLOSER**
   is always ON: every position on that account is closed 5 s after the
   release and the close is verified against the position book, retrying
   until the account is flat (a T-5 s -> T+5 s window, with the closer

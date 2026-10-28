@@ -154,11 +154,22 @@ def _migrate() -> None:
                   "WHERE table_name='fired' AND column_name='ms'", ())
             if cur.fetchone() is None:
                 _exec(cur, "ALTER TABLE fired ADD COLUMN ms REAL", ())
+            _exec(cur,
+                  "SELECT column_name FROM information_schema.columns "
+                  "WHERE table_name='future_trades' "
+                  "AND column_name='close_fire'", ())
+            if cur.fetchone() is None:
+                _exec(cur, "ALTER TABLE future_trades "
+                           "ADD COLUMN close_fire TIMESTAMPTZ", ())
         else:
             cur.execute("PRAGMA table_info(fired)")
             cols = {row[1] for row in cur.fetchall()}
             if "ms" not in cols:
                 cur.execute("ALTER TABLE fired ADD COLUMN ms REAL")
+            cur.execute("PRAGMA table_info(future_trades)")
+            cols = {row[1] for row in cur.fetchall()}
+            if "close_fire" not in cols:
+                cur.execute("ALTER TABLE future_trades ADD COLUMN close_fire TEXT")
 
         act = "TRUE" if USE_POSTGRES else "1"
         deact = "FALSE" if USE_POSTGRES else "0"
@@ -193,7 +204,8 @@ def _init_pg() -> None:
             close_s      INTEGER NOT NULL,
             created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             active       BOOLEAN NOT NULL DEFAULT TRUE,
-            next_fire    TIMESTAMPTZ NOT NULL
+            next_fire    TIMESTAMPTZ NOT NULL,
+            close_fire   TIMESTAMPTZ
         );
         CREATE INDEX IF NOT EXISTS idx_future_trades_next_fire
             ON future_trades (next_fire) WHERE active;
@@ -242,7 +254,8 @@ def _init_sqlite() -> None:
             close_s      INTEGER NOT NULL,
             created_at   TEXT    NOT NULL,
             active       INTEGER NOT NULL DEFAULT 1,
-            next_fire    TEXT    NOT NULL
+            next_fire    TEXT    NOT NULL,
+            close_fire   TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_future_trades_next_fire
             ON future_trades (next_fire) WHERE active=1;
@@ -394,27 +407,60 @@ def due_schedules(now: float | None = None) -> list[dict]:
         return _fetchall(cur)
 
 def claim_schedule(sid: int, expected_fire) -> bool:
+    """Take one-shot ownership of a slot.  Deactivates in the SAME write.
+
+    The claim used to bump next_fire and leave the row active until the fire
+    finished.  A crash in that window (or a restart right after the order
+    left) brought the schedule back for the NEXT day at the same clock time -
+    a trade nobody asked for.  One-shot schedules never need to survive their
+    own claim, so the CAS deactivates atomically.
+    """
     with _conn() as c:
         cur = c.cursor()
         if USE_POSTGRES:
-            _exec(cur, "SELECT exec_h, exec_m, exec_s FROM future_trades WHERE id=%s", (sid,))
-        else:
-            _exec(cur, "SELECT exec_h, exec_m, exec_s FROM future_trades WHERE id=?", (sid,))
-        row = _fetchone(cur)
-        if not row:
-            return False
-        nxt = _next_fire_from(row["exec_h"], row["exec_m"], row["exec_s"], expected_fire)
-        if USE_POSTGRES:
             _exec(cur,
-                "UPDATE future_trades SET next_fire=%s WHERE id=%s AND next_fire=%s",
-                (nxt, sid, expected_fire))
+                "UPDATE future_trades SET active=FALSE "
+                "WHERE id=%s AND next_fire=%s AND active",
+                (sid, expected_fire))
         else:
             exp = (expected_fire if isinstance(expected_fire, str)
                    else expected_fire.isoformat(timespec="seconds"))
             _exec(cur,
-                "UPDATE future_trades SET next_fire=? WHERE id=? AND next_fire=?",
-                (nxt.isoformat(timespec="seconds"), sid, exp))
+                "UPDATE future_trades SET active=0 "
+                "WHERE id=? AND next_fire=? AND active=1",
+                (sid, exp))
         return cur.rowcount > 0
+
+def set_close_fire(sid: int, when: dt.datetime) -> bool:
+    """Persist the auto-close deadline so a restart still closes the trade."""
+    when = _local_to_utc(when)
+    with _conn() as c:
+        cur = c.cursor()
+        if USE_POSTGRES:
+            _exec(cur, "UPDATE future_trades SET close_fire=%s WHERE id=%s",
+                  (when, sid))
+        else:
+            _exec(cur, "UPDATE future_trades SET close_fire=? WHERE id=?",
+                  (when.isoformat(timespec="seconds"), sid))
+        return cur.rowcount > 0
+
+def clear_close_fire(sid: int) -> None:
+    with _conn() as c:
+        cur = c.cursor()
+        if USE_POSTGRES:
+            _exec(cur, "UPDATE future_trades SET close_fire=NULL WHERE id=%s",
+                  (sid,))
+        else:
+            _exec(cur, "UPDATE future_trades SET close_fire=NULL WHERE id=?",
+                  (sid,))
+
+def list_pending_closes() -> list[dict]:
+    """Schedules with an auto-close deadline still owed (active or not)."""
+    with _conn() as c:
+        cur = c.cursor()
+        _exec(cur, "SELECT * FROM future_trades WHERE close_fire IS NOT NULL",
+              ())
+        return _fetchall(cur)
 
 def _next_fire_from(exec_h: int, exec_m: int, exec_s: int, anchor) -> dt.datetime:
     if isinstance(anchor, str):
@@ -508,12 +554,18 @@ def update_schedule(sid: int, *, pair: str | None = None, side: str | None = Non
                             next_fire=? WHERE id=?""",
                       (p, s, l, n, eh, em, es, ch, cm, cs, act,
                        fire.isoformat(timespec="seconds"), sid))
-            return cur.rowcount > 0
+            changed = cur.rowcount > 0
     except Exception as exc:
         if _is_unique_violation(exc):
             raise DuplicateScheduleError(
                 "another active schedule already does this - none changed") from exc
         raise
+    # Re-activating is a fresh arm: a close deadline left over from the
+    # previous run would otherwise fire an irrelevant CLOSEALL after a
+    # restart.  The next fire persists its own deadline.
+    if changed and act and not cur_sch.get("active"):
+        clear_close_fire(sid)
+    return changed
 
 def delete_schedule(sid: int) -> bool:
     with _conn() as c:
@@ -647,13 +699,18 @@ def prune_inactive_schedules(days: int = 1) -> int:
               - dt.timedelta(days=days)).isoformat(timespec="seconds")
     with _conn() as c:
         cur = c.cursor()
+        # A fired schedule is inactive the moment its slot is claimed, but it
+        # may still owe an auto-close (close_fire).  Deleting it would drop
+        # that deadline and leave the basket open after the next restart.
         if USE_POSTGRES:
             _exec(cur,
-                  "DELETE FROM future_trades WHERE active = FALSE AND created_at < %s",
+                  "DELETE FROM future_trades WHERE active = FALSE "
+                  "AND close_fire IS NULL AND created_at < %s",
                   (cutoff,))
         else:
             _exec(cur,
-                  "DELETE FROM future_trades WHERE active = 0 AND created_at < ?",
+                  "DELETE FROM future_trades WHERE active = 0 "
+                  "AND close_fire IS NULL AND created_at < ?",
                   (cutoff,))
         return cur.rowcount
 

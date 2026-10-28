@@ -28,9 +28,16 @@ SCHEDULER_NEAR_WINDOW = 2.0
 FIRE_SPIN_WINDOW = 0.020
 STAGGER_MS = 0.0
 MAX_FIRE_LATE = 120.0
+# How often a due-but-not-yet-fireable schedule says so.  The loop polls at
+# 4 Hz; repeating the same warning every poll drowned the log while a
+# terminal was down for an hour.
+HELD_LOG_EVERY_S = 30.0
 FIRE_DEADLINE = 20.0
 RETRY_DELAY_S = 0.5
 RETRY_MAX = 3
+# How long a fire waits for the broker book to confirm fills it was never
+# told about.  Only ever spent when acks were lost, never on a clean batch.
+RECONCILE_WAIT_S = 1.5
 # How long a close waits for the broker to report the book empty before it
 # counts as failed.  Observed fills on a slow live/demo server run 8-9 s
 # (the EA journals "done in 8804 ms"), so a 5 s verify declared success a
@@ -61,10 +68,12 @@ def is_always_on_symbol(pair: str) -> bool:
     p = (pair or "").upper()
     return any(m in p for m in ALWAYS_ON_MARKERS)
 HORIZON_CACHE = 0.1
-# Must exceed the longest command round-trip (FIRE_DEADLINE 20 s + retries):
-# sweeping earlier deleted in-flight order files mid-fill and triggered a
-# spurious terminal restart on slow live fills.
-EXEC_IN_TTL = 45.0
+# Must exceed the longest command round-trip (FIRE_DEADLINE 20 s + book
+# reconcile + retries - up to ~65 s): sweeping earlier deleted in-flight
+# order files mid-fill and triggered a spurious terminal restart on slow
+# live fills.  Fires run in their own threads now, so this sweep does run
+# while a batch is still in the channel - the ceiling has to cover it.
+EXEC_IN_TTL = 90.0
 HEAL_COOLDOWN_S = 600.0
 HEAL_BOOT_GRACE_S = 120.0
 TRADING_DAYS = tuple(int(x) for x in
@@ -522,7 +531,19 @@ def _open_count(acc: int, pair: str | None) -> int | None:
         rows = read_positions(acc)
     except Exception:
         return None
-    return sum(1 for r in rows if r.get("symbol") == pair)
+    # The schedule stores the pair the user typed ("XAUUSD"); the broker may
+    # trade a suffixed variant ("XAUUSD.Z") and MT5 reports the SUFFIXED name
+    # in the book.  Matching the raw string alone read zero while positions
+    # stood, which made a close "verify" as empty without closing anything.
+    try:
+        want = resolve_symbol(pair, acc)
+    except Exception:
+        want = pair
+    names = {str(pair), str(want)}
+    names_up = {n.upper() for n in names if n}
+    return sum(1 for r in rows
+               if r.get("symbol") in names
+               or str(r.get("symbol", "")).upper() in names_up)
 
 def _positions_empty(acc: int, pair: str | None,
                      timeout: float = CLOSE_VERIFY_TIMEOUT_S) -> bool:
@@ -648,7 +669,8 @@ def _restart_terminal_async(inst: int) -> None:
 class FutureTradeScheduler(threading.Thread):
 
     __slots__ = ('stop_flag', '_closes', '_closes_lock',
-                 '_hz_ts', '_hz_val', '_janitor_ts', '_heal_ts', '_boot_ts')
+                 '_hz_ts', '_hz_val', '_janitor_ts', '_heal_ts', '_boot_ts',
+                 '_fires', '_fires_lock', '_held_ts')
 
     def __init__(self):
         super().__init__(daemon=True, name="future-trade-scheduler")
@@ -658,11 +680,18 @@ class FutureTradeScheduler(threading.Thread):
         # Keyed by schedule id: two schedules on the same account+symbol with
         # different close times must each arm their own close.  The old
         # account:pair key silently dropped every close but the earliest.
-        self._closes: dict[str, tuple[dt.datetime, int, str]] = {}
+        # Values are (when, schedule id, account, pair).
+        self._closes: dict[str, tuple[dt.datetime, int, int, str]] = {}
         self._closes_lock = threading.Lock()
         self._janitor_ts = 0.0
         self._heal_ts = {1: 0.0, 2: 0.0}
         self._boot_ts = time.monotonic()
+        # In-flight fires, keyed by schedule id.  They are deliberately NOT
+        # joined by the loop: see _fire_concurrently.
+        self._fires: dict[int, threading.Thread] = {}
+        self._fires_lock = threading.Lock()
+        # Last time a "held" warning was logged, keyed by schedule id.
+        self._held_ts: dict[int, float] = {}
 
     @staticmethod
     def _is_trading_day(dt_obj: dt.datetime) -> bool:
@@ -673,40 +702,80 @@ class FutureTradeScheduler(threading.Thread):
             dt_obj += dt.timedelta(days=1)
         return dt_obj
 
-    def _register_close(self, sch: dict) -> None:
+    def _close_dt(self, sch: dict) -> dt.datetime:
+        """End of the trade window for ONE fire of `sch`, in UTC.
+
+        Anchored to the SCHEDULED fire, not to "now": a slot recovered
+        after a restart keeps the window it was created with instead of
+        getting a fresh one.  This is the raw end (no extension for
+        weekends, no bump into the future), so it can also answer "has this
+        window already closed?" for a slot that passed while we were off.
+        """
         ch, cm, cs = int(sch["close_h"]), int(sch["close_m"]), int(sch["close_s"])
+        base = self._fire_dt(sch) or dt.datetime.now(dt.timezone.utc)
+        base_local = base.astimezone()
+        close_local = base_local.replace(hour=ch, minute=cm, second=cs,
+                                         microsecond=0)
+        if close_local <= base_local:
+            close_local += dt.timedelta(days=1)
+        return close_local.astimezone(dt.timezone.utc)
+
+    def _register_close(self, sch: dict) -> None:
         now = dt.datetime.now(dt.timezone.utc)
-        fire = self._fire_dt(sch)
-        if fire and fire <= now:
-            fire_local = fire.astimezone()
-            anchored = fire_local.replace(hour=ch, minute=cm, second=cs,
-                                          microsecond=0)
-            if anchored <= fire_local:
-                anchored += dt.timedelta(days=1)
-            close = anchored.astimezone(dt.timezone.utc)
-        else:
-            now_local = dt.datetime.now().astimezone()
-            close_local = now_local.replace(hour=ch, minute=cm, second=cs,
-                                            microsecond=0)
-            if close_local <= now_local:
-                close_local += dt.timedelta(days=1)
-            close = close_local.astimezone(dt.timezone.utc)
+        close = self._close_dt(sch)
         if close <= now:
             close = now + dt.timedelta(seconds=1)
         if not is_always_on_symbol(sch.get("pair", "")):
             close = self._next_trading_day(close)
         key = f"sch#{sch['id']}"
         with self._closes_lock:
-            self._closes[key] = (close, int(sch["account"]),
+            self._closes[key] = (close, int(sch["id"]), int(sch["account"]),
                                  sch.get("pair", ""))
+        # Persisted too: if the software is shut before the close, the next
+        # start still closes the basket instead of leaving it open.
+        try:
+            db.set_close_fire(sch["id"], close)
+        except Exception as exc:
+            log.warning(f"schedule #{sch['id']}: auto-close armed in memory "
+                        f"only - could not persist it ({exc})")
 
-    def _due_closes(self) -> list[tuple[int, str]]:
+    def _recover_pending_closes(self) -> None:
+        """Re-arm every auto-close the database still owes (called on boot)."""
+        try:
+            rows = db.list_pending_closes()
+        except Exception as exc:
+            log.warning(f"auto-close recovery skipped: {exc}")
+            return
+        if not rows:
+            return
         now = dt.datetime.now(dt.timezone.utc)
-        due: list[tuple[int, str]] = []
+        for r in rows:
+            when = self._parse_utc(r.get("close_fire"))
+            if when is None:
+                log.warning(f"schedule #{r.get('id')}: unparsable close_fire "
+                            f"{r.get('close_fire')!r} - ignored")
+                continue
+            key = f"sch#{r['id']}"
+            with self._closes_lock:
+                self._closes[key] = (when, int(r["id"]), int(r["account"]),
+                                     r.get("pair", ""))
+            if when <= now:
+                log.warning(f"schedule #{r['id']} acc{r['account']} "
+                            f"{r.get('pair')}: auto-close was due "
+                            f"{when.isoformat()} while the software was off "
+                            f"- closing now")
+            else:
+                log.info(f"schedule #{r['id']} acc{r['account']} "
+                         f"{r.get('pair')}: auto-close re-armed for "
+                         f"{when.isoformat()}")
+
+    def _due_closes(self) -> list[tuple[int, int, str]]:
+        now = dt.datetime.now(dt.timezone.utc)
+        due: list[tuple[int, int, str]] = []
         with self._closes_lock:
-            for key, (when, acc, pair) in list(self._closes.items()):
+            for key, (when, sid, acc, pair) in list(self._closes.items()):
                 if now >= when:
-                    due.append((int(acc), pair))
+                    due.append((int(sid), int(acc), pair))
                     del self._closes[key]
         return due
 
@@ -788,18 +857,30 @@ class FutureTradeScheduler(threading.Thread):
             _restart_terminal_async(inst)
 
     @staticmethod
-    def _fire_dt(sch: dict) -> dt.datetime | None:
-        nf = sch.get("next_fire")
-        if not nf:
+    def _parse_utc(value) -> dt.datetime | None:
+        if not value:
             return None
-        if isinstance(nf, str):
+        if isinstance(value, str):
             try:
-                nf = dt.datetime.fromisoformat(nf)
+                value = dt.datetime.fromisoformat(value)
             except ValueError:
                 return None
-        if getattr(nf, "tzinfo", None) is None:
-            nf = nf.replace(tzinfo=dt.timezone.utc)
-        return nf
+        if getattr(value, "tzinfo", None) is None:
+            value = value.replace(tzinfo=dt.timezone.utc)
+        return value.astimezone(dt.timezone.utc)
+
+    @classmethod
+    def _fire_dt(cls, sch: dict) -> dt.datetime | None:
+        return cls._parse_utc(sch.get("next_fire"))
+
+    def _window_expired(self, sch: dict) -> bool:
+        """Did this slot's whole trade window close while it was pending?"""
+        nf = self._fire_dt(sch)
+        if nf is None:
+            return False
+        now = dt.datetime.now(dt.timezone.utc)
+        return ((now - nf).total_seconds() > MAX_FIRE_LATE
+                and now >= self._close_dt(sch))
 
     def _claim(self, sch: dict) -> bool:
         nf = self._fire_dt(sch)
@@ -812,9 +893,35 @@ class FutureTradeScheduler(threading.Thread):
             return False
         late = (now - nf).total_seconds()
         if late > MAX_FIRE_LATE:
+            # The slot passed while the software was not running (shut down,
+            # crashed, restarting).  A stored schedule is a promise: fire it
+            # on the next start as long as its own trade window - up to the
+            # close time - is still open.  A window that already closed is
+            # recorded as missed and retired instead of being dropped.
+            close = self._close_dt(sch)
+            weekend = (not self._is_trading_day(now)
+                       and not is_always_on_symbol(sch.get("pair", "")))
+            if now < close and not weekend:
+                log.warning(f"schedule #{sch['id']} acc{sch.get('account')} "
+                            f"{sch.get('pair')}: slot missed by {late:.0f}s "
+                            f"while the software was off; its close window "
+                            f"is still open until {close.isoformat()} - "
+                            f"firing it now")
+                return db.claim_schedule(sch["id"], sch["next_fire"])
+            reason = ("its close time already passed" if now >= close
+                      else "it is outside this pair's trading days")
             log.warning(f"schedule #{sch['id']} missed its slot by {late:.0f}s "
-                        f"> {MAX_FIRE_LATE:.0f}s - one-shot schedule done, "
-                        f"NOT fired late")
+                        f"and {reason} - NOT fired late, marked missed")
+            try:
+                db.log_fired(sch["id"], sch["account"], sch.get("pair", ""),
+                             sch.get("side", ""), sch["lot"], "missed", "",
+                             False,
+                             f"missed: slot passed {late:.0f}s before the "
+                             f"software was running and {reason} - nothing "
+                             f"opened")
+            except Exception as exc:
+                log.warning(f"schedule #{sch['id']}: could not log the miss: "
+                            f"{exc}")
             db.deactivate(sch["id"])
             return False
         return db.claim_schedule(sch["id"], sch["next_fire"])
@@ -944,11 +1051,16 @@ class FutureTradeScheduler(threading.Thread):
         commands = [("OPEN", mapped, side, f"{lot:.2f}", "0", "0",
                      str(777000 + acc), f"sch#{sch['id']}")
                     for _ in range(n)]
+        # Position count BEFORE the batch.  The retry loop and the tally below
+        # compare against it, so a fill whose ack never arrived still counts
+        # as opened - execution must never depend on every ack coming back.
+        before = _open_count(acc, pair)
         # Retry loop: transient broker rejects (requote/price changed/no
         # quotes) get a 500 ms retry; partial fills are never retried (that
         # would duplicate positions).  Total loss still deactivates the slot.
         results: list[tuple[bool, str]] = []
         fire_ms = 0.0
+        recovered = 0
         for attempt in range(1, max(1, RETRY_MAX) + 1):
             t0 = time.perf_counter()
             results = list(cmd.send_batch(*commands, timeout=FIRE_DEADLINE))
@@ -956,6 +1068,21 @@ class FutureTradeScheduler(threading.Thread):
             ok_cnt = sum(1 for ok, _ in results if ok)
             if ok_cnt > 0 or attempt >= max(1, RETRY_MAX):
                 break
+            silent = sum(1 for ok, detail in results
+                         if not ok and "retcode" not in str(detail).lower())
+            if silent:
+                # No ack is NOT "no fill": the EA answers asynchronously and
+                # a result can be lost while the position itself stands.  Ask
+                # the broker book, and only re-send when it is still flat -
+                # a blind retry would double the basket.
+                recovered = self._opened_since(acc, pair, before, n)
+                if recovered:
+                    log.warning(
+                        f"schedule #{sch['id']} acc{acc} {pair}: "
+                        f"{silent}/{len(results)} open ack(s) lost, but the "
+                        f"position book shows {recovered} new position(s) - "
+                        f"counting them instead of re-sending")
+                    break
             first = results[0][1] if results else ""
             log.warning(f"schedule #{sch['id']} acc{acc} {pair}: open attempt "
                         f"{attempt}/{RETRY_MAX} failed ({first}) - retry in "
@@ -975,36 +1102,106 @@ class FutureTradeScheduler(threading.Thread):
             elif "10027" in detail:
                 blocked_10027 += 1
 
+        # The book already counts the acked fills, so it replaces (never adds
+        # to) the ack tally when it saw more.  That is what makes a 4-of-5
+        # fill - or a whole batch on a margin mismatch - a success path.
+        if recovered > ok_cnt:
+            ok_cnt = recovered
+            if opened is not None:
+                opened["ok"] = ok_cnt
+            db.log_fired(sch["id"], acc, pair, side, lot, "open", "", True,
+                         f"book-verified: {recovered}/{n} position(s) open "
+                         f"although only {sum(1 for ok, _ in results if ok)} "
+                         f"ack(s) arrived", ms=fire_ms)
+
         if blocked_10027 >= 2:
             log.error(f"schedule #{sch['id']}: terminal {acc} has "
                       f"ALGO TRADING OFF (10027) - restarting it")
             _restart_terminal_async(acc)
 
         if ok_cnt > 0:
+            # Any opened position arms the close - 1 of 5 arms it just like
+            # 5 of 5.  A short basket is a normal outcome, not a failure.
             self._register_close(sch)
         else:
             log.info(f"schedule #{sch['id']} acc{acc} {pair}: no position "
-                     f"opened - auto-close not armed")
+                     f"opened (broker book and acks agree) - auto-close not "
+                     f"armed")
+        partial = " - partial fill accepted" if 0 < ok_cnt < n else ""
         log.info(f"schedule #{sch['id']} acc{acc} {pair} {side} {lot} x{n}: "
-                 f"{ok_cnt}/{n} opened in {fire_ms:.1f} ms")
+                 f"{ok_cnt}/{n} opened in {fire_ms:.1f} ms{partial}")
         return results
 
-    def _fire_concurrently(self, schedules: list[dict]) -> None:
-        if len(schedules) == 1:
-            self._fire(schedules[0])
-            return
-        threads = [threading.Thread(target=self._fire, args=(sch,),
-                                    daemon=True, name=f"fire-{sch['id']}")
-                   for sch in schedules]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+    @staticmethod
+    def _opened_since(acc: int, pair: str, before: int | None,
+                      want: int, timeout: float | None = None) -> int:
+        """New positions in the broker book since `before`, or 0.
 
-    def _close_concurrently(self, due: list[tuple[int, str]]) -> None:
-        for acc, pair in due:
-            threading.Thread(target=_close_one, args=(acc, pair), daemon=True,
+        The EA reports each fill asynchronously, so the result for an order
+        can be lost (deadline, restarted EA, discarded file) while the
+        position itself is live.  The book is the truth in that case.
+        Returns 0 when the count is UNKNOWN (no feed, identity mismatch): an
+        unreadable book never counts as a fill.
+        """
+        if before is None or want <= 0:
+            return 0
+        deadline = time.monotonic() + max(0.0, RECONCILE_WAIT_S
+                                           if timeout is None else timeout)
+        while True:
+            now_n = _open_count(acc, pair)
+            if now_n is not None and now_n > before:
+                return min(int(want), int(now_n - before))
+            if time.monotonic() >= deadline:
+                return 0
+            time.sleep(0.05)
+
+    def _fire_concurrently(self, schedules: list[dict]) -> None:
+        """Dispatch every claimed slot in its own thread and return at once.
+
+        Firing is asynchronous by nature: a batch can sit in the broker for
+        seconds.  The loop that owns the closes and the remaining slots must
+        never wait for it, so this does not join.  Different accounts write
+        to different terminals and genuinely overlap; schedules on the same
+        account serialize on that channel's lock.  A slow or failing fire on
+        one account therefore cannot delay or cancel another one.
+        """
+        with self._fires_lock:
+            for sid, thread in list(self._fires.items()):
+                if not thread.is_alive():
+                    del self._fires[sid]
+        for sch in schedules:
+            thread = threading.Thread(target=self._fire, args=(sch,),
+                                      daemon=True, name=f"fire-{sch['id']}")
+            with self._fires_lock:
+                self._fires[sch["id"]] = thread
+            thread.start()
+            log.info(f"schedule #{sch['id']} acc{sch.get('account')} "
+                     f"{sch.get('pair')} dispatched (fire thread "
+                     f"{thread.name})")
+
+    def _close_concurrently(self, due: list[tuple[int, int, str]]) -> None:
+        for sid, acc, pair in due:
+            threading.Thread(target=self._close_then_clear,
+                             args=(sid, acc, pair), daemon=True,
                              name=f"close-{acc}-{pair}").start()
+
+    def _close_then_clear(self, sid: int, acc: int, pair: str) -> None:
+        """Close the basket, then forget the persisted deadline.
+
+        A failed close keeps its deadline in the database so the next start
+        retries it (positions must never be left open because a close ran
+        into a dead terminal).
+        """
+        ok, detail = _close_one(acc, pair)
+        if not ok:
+            log.error(f"schedule #{sid} auto-close failed for acc{acc} {pair}: "
+                      f"{detail} - deadline kept, the next start retries it")
+            return
+        try:
+            db.clear_close_fire(sid)
+        except Exception as exc:
+            log.warning(f"schedule #{sid}: closed, but could not clear the "
+                        f"stored auto-close deadline ({exc})")
 
     def _nearest_fire_seconds(self) -> float | None:
         now_m = time.monotonic()
@@ -1043,6 +1240,9 @@ class FutureTradeScheduler(threading.Thread):
                  f"fine {SCHEDULER_POLL_NEAR * 1000:.0f} ms inside "
                  f"{SCHEDULER_NEAR_WINDOW:.0f} s, spin {FIRE_SPIN_WINDOW * 1000:.0f} ms, "
                  f"{STAGGER_MS * 1000:.1f} ms stagger)")
+        # Stored schedules are already visible to the loop below; re-arm the
+        # auto-closes that were owed when the software last stopped.
+        self._recover_pending_closes()
         while not self.stop_flag.is_set():
             try:
                 due_closes = self._due_closes()
@@ -1053,9 +1253,20 @@ class FutureTradeScheduler(threading.Thread):
                 for sch in db.due_schedules():
                     ready, why = self._terminal_ready(int(sch.get("account", 0)))
                     if not ready:
-                        log.warning(f"schedule #{sch['id']} due but {why} - "
-                                    f"slot held for retry (bounded by "
-                                    f"{MAX_FIRE_LATE:.0f}s lateness guard)")
+                        # Never fire into an unready terminal - but do not
+                        # keep a slot whose window has closed alive forever
+                        # either; _claim retires it as missed (it cannot take
+                        # the recover path once the window is past).
+                        if self._window_expired(sch):
+                            self._claim(sch)
+                            continue
+                        sid = int(sch["id"])
+                        now_m = time.monotonic()
+                        if now_m - self._held_ts.get(sid, 0.0) >= HELD_LOG_EVERY_S:
+                            self._held_ts[sid] = now_m
+                            log.warning(f"schedule #{sid} due but {why} - "
+                                        f"slot held for retry until its close "
+                                        f"time or the terminal recovers")
                         continue
                     if self._claim(sch):
                         claimed.append(sch)

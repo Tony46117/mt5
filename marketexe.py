@@ -14,6 +14,11 @@ that still fits all of them.  One batch of at most five OPEN commands is
 sent (no open-until-rejected probing), so execution and the mandatory
 T+5 s close both stay well inside the ten-second news window.
 
+Nothing here waits for the whole basket.  A short fill is a success path:
+whatever the broker took is kept and reported, and an order whose ack was
+lost is confirmed against the broker's own position book instead of being
+re-sent (a blind retry would double the position).
+
 Only market orders are used here: no pending stops, no limits, no SL/TP
 brackets.
 """
@@ -38,6 +43,9 @@ FULL_MARGIN_MAX_POSITIONS = 5
 # Keep a little free margin for the price move between sizing and fill.
 FULL_MARGIN_SAFETY = 0.98
 MAX_POSITIONS = 500
+# How long a wave waits for the broker book to confirm fills whose acks were
+# lost.  Spent only when acks are missing - a clean batch never pays it.
+RECONCILE_TIMEOUT = 1.5
 _BROKER_MARGIN_TTL = 60.0
 _BROKER_MARGIN_RETRY = 60.0
 _broker_margin_cache: dict[tuple, tuple[float, float, str]] = {}
@@ -366,6 +374,69 @@ def estimate_positions(account: int, symbol: str, side: str, lot: float,
     return out
 
 
+def _book_count(account: int, symbol: str) -> int | None:
+    """This module's open positions on (account, symbol), or None if unknown.
+
+    Counted by magic so a position another module opened on the same symbol
+    is never mistaken for one of ours.  An unreadable feed reads as None.
+    """
+    from monitor import read_positions
+    from spot import read_accounts, resolve_symbol
+    try:
+        login = str(read_accounts().get(int(account), {}).get("login", "") or "")
+        if not login:
+            return None
+        rows = read_positions(int(account))
+    except Exception:
+        return None
+    try:
+        broker = resolve_symbol(symbol, int(account))
+    except Exception:
+        broker = symbol
+    names_up = {str(symbol).upper(), str(broker).upper()}
+    count = 0
+    for row in rows:
+        if str(row.get("symbol", "")).upper() not in names_up:
+            continue
+        magic = str(row.get("magic", "")).strip()
+        if magic not in ("", str(MARKET_MAGIC)):
+            continue
+        count += 1
+    return count
+
+
+def _unreported(results) -> int:
+    """Results the terminal never answered (channel loss), not broker rejects.
+
+    A broker rejection carries a retcode and is final; a missing answer means
+    the order may still have filled, so only those justify a book check.
+    """
+    return sum(1 for ok, detail in results
+               if not ok and "retcode" not in str(detail).lower())
+
+
+def _reconcile(account: int, symbol: str, before: int | None, opened: int,
+               requested: int, timeout: float | None = None) -> int:
+    """Raise `opened` to what the broker book actually holds.
+
+    Order results arrive asynchronously, so a batch can time out while its
+    fills land anyway.  The book can only ever ADD to the reported count and
+    is capped by what was requested, so a veiled/unknown feed can never
+    invent positions - it just falls back to the acks.
+    """
+    if before is None or opened >= requested:
+        return opened
+    deadline = time.monotonic() + max(0.0, RECONCILE_TIMEOUT if timeout is None
+                                       else timeout)
+    while True:
+        now = _book_count(int(account), symbol)
+        if now is not None and now - before > opened:
+            return min(int(requested), int(now - before))
+        if time.monotonic() >= deadline:
+            return opened
+        time.sleep(0.05)
+
+
 def _wave(account: int, symbol: str, side: str, lot: float, count: int,
           timeout: float) -> tuple[list, float]:
     from executor import sender_for
@@ -407,6 +478,7 @@ def _result_from(options: dict, results: list[tuple[bool, str]],
         "errors": errors[:8],
         "not_enough_money": not_enough,
         "reason": reason,
+        "recovered": 0,
     })
     return out
 
@@ -417,25 +489,28 @@ def _detail(out: dict) -> str:
     lot = float(out.get("lot") or 0)
     opened = int(out.get("opened") or 0)
     mode = out.get("mode", "orders")
+    note = (f" ({out.get('recovered')} confirmed by the position book - "
+            f"broker ack lost)" if out.get("recovered") else "")
     if mode == "full_margin":
         base = (f"FULL MARGIN {side} {symbol} - {opened}/"
                 f"{out.get('requested', 0)} position(s) opened at {lot:g} lot")
         reason = str(out.get("reason") or "")
         if reason == "filled":
-            return base + f" (auto-sized, max {FULL_MARGIN_MAX_POSITIONS})"
+            return base + f" (auto-sized, max {FULL_MARGIN_MAX_POSITIONS}){note}"
         if reason == "not enough money":
-            return base + " - broker rejected part of the batch (not enough money)"
+            return (base + " - broker rejected part of the batch (not enough "
+                    f"money){note}")
         if reason == "deadline":
-            return base + " - stopped at the execution deadline"
+            return base + f" - stopped at the execution deadline{note}"
         if reason == "cancelled":
             return base + " - cancelled before entry"
         if out.get("rejected"):
-            return base + f"; {out['rejected']} rejected ({out.get('errors')[:1]})"
-        return base + (f" - {reason}" if reason else " (auto-sized)")
+            return base + f"; {out['rejected']} rejected ({out.get('errors')[:1]}){note}"
+        return base + (f" - {reason}" if reason else " (auto-sized)") + note
     base = f"{side} {symbol} - {opened}/{out.get('requested')} position(s) filled at {lot:g} lot"
     if out.get("rejected"):
-        return base + f"; first rejection: {out.get('errors')[:1]}"
-    return base
+        return base + f"; first rejection: {out.get('errors')[:1]}{note}"
+    return base + note
 
 
 def place_market(account: int, symbol: str, side: str, lot: float,
@@ -460,14 +535,25 @@ def place_market(account: int, symbol: str, side: str, lot: float,
     errors: list[str] = []
     t0 = time.perf_counter()
     reason = ""
+    recovered = 0
     while opened < count:
         want = min(MARKET_BATCH, count - opened)
+        before = _book_count(int(account), symbol)
         results, _ms = _wave(account, symbol, side, lot, want, timeout)
         wave = _result_from(opts, results, 0.0, want)
-        opened += wave["opened"]
+        got = wave["opened"]
+        if got < want and _unreported(results) and before is not None:
+            # Lost acks: believe the book.  Without this the next wave would
+            # re-open positions that are already live (duplicates), and a
+            # slow terminal would look like a failed entry.
+            checked = _reconcile(account, symbol, before, got, want)
+            if checked > got:
+                recovered += checked - got
+                got = checked
+        opened += got
         tickets.extend(wave["tickets"])
         errors.extend(wave["errors"])
-        if wave["opened"] < want:
+        if got < want:
             reason = ("not enough money" if wave["not_enough_money"]
                       else (wave["errors"][0] if wave["errors"]
                             else "partial fill"))
@@ -484,6 +570,7 @@ def place_market(account: int, symbol: str, side: str, lot: float,
         "not_enough_money": any(any(h in e.lower() for h in _NOT_ENOUGH)
                                 for e in errors),
         "reason": reason,
+        "recovered": recovered,
     })
     out["detail"] = _detail(out)
     if opened == 0 and errors:
@@ -531,6 +618,7 @@ def place_full_margin(account: int, symbol: str, side: str, lot: float,
         reason = "deadline"
     results: list[tuple[bool, str]] = []
     elapsed = 0.0
+    before = None
     if not reason:
         wave_timeout = timeout
         if deadline is not None:
@@ -540,17 +628,35 @@ def place_full_margin(account: int, symbol: str, side: str, lot: float,
             else:
                 wave_timeout = max(0.5, min(float(timeout), left))
         if not reason:
+            before = _book_count(int(account), symbol)
             results, elapsed = _wave(account, symbol, side, chosen, count,
                                      wave_timeout)
     if reason:
         out = dict(opts)
         out.update({"opened": 0, "rejected": 0, "tickets": [],
                     "errors": [], "ms": 0.0, "not_enough_money": False,
-                    "reason": reason})
+                    "reason": reason, "recovered": 0})
     else:
         out = _result_from(opts, results, elapsed, count)
         out["reason"] = reason
+        out["recovered"] = 0
+        if out["opened"] < count and _unreported(results) and before is not None:
+            # A sized batch is all-or-nothing in intent, but fills are
+            # asynchronous: some acks can be missing while positions stand.
+            # Count what the book holds so 4-of-5 (or a slow terminal) is a
+            # success with 4 positions, not a phantom "nothing opened".
+            budget = RECONCILE_TIMEOUT
+            if deadline is not None:
+                budget = max(0.0, min(budget, deadline - time.monotonic()))
+            checked = _reconcile(account, symbol, before, out["opened"], count,
+                                 timeout=budget)
+            if checked > out["opened"]:
+                out["recovered"] = checked - out["opened"]
+                out["opened"] = checked
         if out["opened"] < count:
+            # A short basket is a normal outcome (margin moved between
+            # sizing and fill, one leg refused).  Nothing here waits for all
+            # of them: whatever opened is kept, reported and closed.
             out["reason"] = "not enough money" if out["not_enough_money"] \
                 else (out["errors"][0] if out["errors"] else "partial fill")
         elif count:

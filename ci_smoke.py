@@ -134,6 +134,8 @@ def marketexe_defaults() -> None:
             "tick_value": 1.0, "tick_size": 0.01, "contract_size": 100.0}
     marketexe.account_funds = lambda account: dict(funds)
     marketexe.symbol_meta = lambda account, symbol: dict(meta)
+    # No real feed in CI: the book reads as flat unless a test says otherwise.
+    marketexe._book_count = lambda account, symbol: 0
     exact_rate = marketexe._broker_margin_rate
     marketexe._broker_margin_rate = lambda *a, **k: None
     est = marketexe.estimate_positions(1, "XAUUSD", "BUY", 0.01)
@@ -207,6 +209,236 @@ def marketexe_defaults() -> None:
     assert out["rejected"] == 2, out
     assert out["not_enough_money"] is True, out
     assert fake.waves == [5], fake.waves
+
+    # A batch whose acks were lost but whose fills landed must report what
+    # the broker book holds - 4 of 5 is a success path, not "nothing opened".
+    book = {"n": 0}
+
+    class SilentSender:
+        def send_batch(self, *commands, timeout=None):
+            book["n"] = 4
+            return [(False, "terminal 1 not responding")] * len(commands)
+
+    saved_book = marketexe._book_count
+    marketexe._book_count = lambda account, symbol: book["n"]
+    executor.sender_for = lambda account: SilentSender()
+    try:
+        out = marketexe.place_full_margin(1, "XAUUSDc", "BUY", 0.10)
+    finally:
+        marketexe._book_count = saved_book
+    assert out["opened"] == 4, out
+    assert out["recovered"] == 4, out
+    assert "4/5" in out["detail"], out
+    assert "position book" in out["detail"], out
+
+
+def scheduler_flexibility_defaults() -> None:
+    """Fires never block the loop, and a lost ack never loses a position."""
+    import database as db
+    import executor
+    import spot
+
+    # 1) dispatch must return before the fires finish - closes and the next
+    #    slots belong to the same loop, and they cannot wait for a batch.
+    scheduler = executor.FutureTradeScheduler()
+    done: list[int] = []
+
+    def slow_fire(row):
+        time.sleep(0.25)
+        done.append(row["id"])
+
+    scheduler._fire = slow_fire
+    t0 = time.perf_counter()
+    scheduler._fire_concurrently([{"id": 1}, {"id": 2}, {"id": 3}])
+    dispatch_ms = (time.perf_counter() - t0) * 1000.0
+    assert dispatch_ms < 120.0, dispatch_ms
+    deadline = time.time() + 3.0
+    while len(done) < 3 and time.time() < deadline:
+        time.sleep(0.02)
+    assert sorted(done) == [1, 2, 3], done
+    scheduler._fire_concurrently([])          # prunes finished threads
+    assert not scheduler._fires, scheduler._fires
+
+    # 2) a batch of 5 whose acks were ALL lost but which filled 4 must count
+    #    as opened (and arm the auto-close) instead of "nothing opened".
+    sched = {"id": 42, "account": 1, "pair": "XAUUSD", "side": "BUY",
+             "lot": 0.01, "n_positions": 5, "close_h": 1, "close_m": 0,
+             "close_s": 0}
+    book = {"n": 0}
+    fired: list[tuple] = []
+    armed: list[int] = []
+
+    class SilentSender:
+        def send_batch(self, *commands, timeout=None):
+            book["n"] = 4
+            return [(False, "terminal 1 not responding")] * len(commands)
+
+        def close_all(self, *args, **kwargs):
+            return True, "closed"
+
+    class StubProber:
+        def report(self):
+            return {"terminals": {}}
+
+    import broker_prober
+    saved = (executor.sender_for, executor._open_count, executor.resolve_symbol,
+             executor.RECONCILE_WAIT_S, executor.RETRY_DELAY_S, db.log_fired,
+             executor.FutureTradeScheduler._register_close,
+             spot.read_accounts, spot.read_spots, broker_prober.get_prober)
+    executor._open_count = lambda account, pair: book["n"]
+    executor.resolve_symbol = lambda symbol, account: symbol
+    executor.RECONCILE_WAIT_S = 0.1
+    executor.RETRY_DELAY_S = 0.0
+    db.log_fired = lambda *a, **k: fired.append((a, k))
+    executor.FutureTradeScheduler._register_close = (
+        lambda self, row: armed.append(row["id"]))
+    spot.read_accounts = dict
+    spot.read_spots = dict
+    broker_prober.get_prober = lambda: StubProber()
+    try:
+        executor.sender_for = lambda account: SilentSender()
+        opened = {"ok": 0}
+        scheduler._fire_inner(sched, opened)
+        assert opened["ok"] == 4, opened
+        assert armed == [42], armed
+        verified = [(a, k) for a, k in fired
+                    if a[7] is True and "book-verified" in str(a[8])]
+        assert len(verified) == 1, fired
+        assert "4/5" in str(verified[0][0][8]), verified
+
+        # A SHORT basket the broker itself answered (margin moved between
+        # sizing and fill) is the same success path: 4 acks, 1 reject,
+        # close still armed - nobody waits for the fifth.
+        class MarginShortSender:
+            def send_batch(self, *commands, timeout=None):
+                rows = []
+                for i in range(len(commands)):
+                    if i == len(commands) - 1:
+                        rows.append((False, "retcode 10019 - not enough money"))
+                    else:
+                        rows.append((True, f"4000.00|T{i}|0.01"))
+                return rows
+
+        fired.clear()
+        armed.clear()
+        book["n"] = 0
+        executor.sender_for = lambda account: MarginShortSender()
+        opened = {"ok": 0}
+        scheduler._fire_inner(sched, opened)
+        assert opened["ok"] == 4, opened
+        assert armed == [42], armed
+
+        # Nothing answered AND the book really is flat: retry (no duplicate
+        # suspicion needed), report zero, arm no close.
+        attempts = {"n": 0}
+
+        class DownSender:
+            def send_batch(self, *commands, timeout=None):
+                attempts["n"] += 1
+                return [(False, "terminal 1 not responding")] * len(commands)
+
+        fired.clear()
+        armed.clear()
+        executor.sender_for = lambda account: DownSender()
+        opened = {"ok": 0}
+        scheduler._fire_inner(sched, opened)
+        assert opened["ok"] == 0, opened
+        assert armed == [], armed
+        assert attempts["n"] == executor.RETRY_MAX, attempts
+    finally:
+        (executor.sender_for, executor._open_count, executor.resolve_symbol,
+         executor.RECONCILE_WAIT_S, executor.RETRY_DELAY_S, db.log_fired,
+         executor.FutureTradeScheduler._register_close,
+         spot.read_accounts, spot.read_spots,
+         broker_prober.get_prober) = saved
+
+
+def scheduler_restart_memory() -> None:
+    """Schedules and their auto-closes survive the software being shut."""
+    import datetime as dt
+
+    import database as db
+    import executor
+
+    now = dt.datetime.now(dt.timezone.utc)
+    # The real schema must carry the persisted close deadline; both queries
+    # are safe no-ops against a store with no rows for id -1.
+    assert isinstance(db.list_pending_closes(), list)
+    assert db.set_close_fire(-1, now) is False
+
+    scheduler = executor.FutureTradeScheduler()
+
+    def sched(age_s: float, close_after_s: float) -> dict:
+        fire = now - dt.timedelta(seconds=age_s)
+        close = (fire + dt.timedelta(seconds=close_after_s)).astimezone()
+        return {"id": 7, "account": 1, "pair": "XAUUSD247", "side": "BUY",
+                "lot": 0.01, "n_positions": 1,
+                "next_fire": fire.isoformat(timespec="seconds"),
+                "close_h": close.hour, "close_m": close.minute,
+                "close_s": close.second}
+
+    calls: dict[str, list] = {"claim": [], "deactivate": [], "fired": [],
+                              "set_close": [], "clear_close": []}
+    saved = (db.claim_schedule, db.deactivate, db.log_fired,
+             db.set_close_fire, db.clear_close_fire, db.list_pending_closes,
+             executor._close_one)
+    db.claim_schedule = lambda sid, exp: calls["claim"].append((sid, exp)) or True
+    db.deactivate = lambda sid: calls["deactivate"].append(sid)
+    db.log_fired = lambda *a, **k: calls["fired"].append(a)
+    db.set_close_fire = (lambda sid, when:
+                         calls["set_close"].append((sid, when)) or True)
+    db.clear_close_fire = lambda sid: calls["clear_close"].append(sid)
+    try:
+        # 1) a slot missed while the software was off still fires on the next
+        #    start, because its close window is still open.
+        s = sched(executor.MAX_FIRE_LATE + 300, 3600)
+        assert scheduler._claim(s) is True
+        assert calls["claim"] == [(7, s["next_fire"])], calls
+        assert not calls["deactivate"], calls
+
+        # 2) a slot whose whole window (through its close time) closed while
+        #    the software was off is logged as missed, not silently dropped.
+        calls["claim"].clear()
+        calls["deactivate"].clear()
+        calls["fired"].clear()
+        s = sched(2 * 86400, 600)          # fire two days ago, close 10 min on
+        assert scheduler._claim(s) is False
+        assert not calls["claim"], calls
+        assert calls["deactivate"] == [7], calls
+        assert [a[5] for a in calls["fired"]] == ["missed"], calls["fired"]
+        assert calls["fired"][0][7] is False, calls["fired"]
+        assert "nothing opened" in str(calls["fired"][0][8]), calls["fired"]
+
+        # 3) the auto-close deadline is persisted with the fire and re-armed
+        #    by a fresh process, which closes as soon as it is due.
+        s = sched(1, 1800)
+        scheduler._register_close(s)
+        assert calls["set_close"], calls
+        sid, persisted = calls["set_close"][-1]
+        assert sid == 7 and persisted > now, calls["set_close"]
+
+        row = dict(s, close_fire=persisted.isoformat(timespec="seconds"))
+        db.list_pending_closes = lambda: [row]
+        restarted = executor.FutureTradeScheduler()
+        restarted._recover_pending_closes()
+        assert "sch#7" in restarted._closes, restarted._closes
+        assert restarted._due_closes() == []          # 30 min out - not yet
+        restarted._closes["sch#7"] = (now - dt.timedelta(seconds=1), 7, 1,
+                                      "XAUUSD247")
+        assert restarted._due_closes() == [(7, 1, "XAUUSD247")]
+
+        # A close that succeeds clears the stored deadline; one that fails
+        # keeps it so the next start retries instead of leaving the basket.
+        executor._close_one = lambda acc, pair: (True, "closed")
+        restarted._close_then_clear(7, 1, "XAUUSD247")
+        assert calls["clear_close"] == [7], calls
+        executor._close_one = lambda acc, pair: (False, "terminal down")
+        restarted._close_then_clear(7, 1, "XAUUSD247")
+        assert calls["clear_close"] == [7], calls
+    finally:
+        (db.claim_schedule, db.deactivate, db.log_fired,
+         db.set_close_fire, db.clear_close_fire, db.list_pending_closes,
+         executor._close_one) = saved
 
 
 def prober_catalogue_defaults() -> None:
@@ -415,6 +647,22 @@ def main() -> int:
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"marketexe defaults: {exc}")
             print(f"FAIL marketexe <- {exc}", file=sys.stderr)
+
+        try:
+            scheduler_flexibility_defaults()
+            print("OK   scheduler  <- fires in own threads, lost acks -> book "
+                  "verified")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"scheduler flexibility: {exc}")
+            print(f"FAIL scheduler <- {exc}", file=sys.stderr)
+
+        try:
+            scheduler_restart_memory()
+            print("OK   restart   <- missed slots fire on the next start, "
+                  "auto-close persisted and re-armed")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"scheduler restart memory: {exc}")
+            print(f"FAIL restart   <- {exc}", file=sys.stderr)
 
         try:
             prober_catalogue_defaults()
