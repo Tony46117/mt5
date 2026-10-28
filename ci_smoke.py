@@ -48,7 +48,8 @@ PAGES = {
 # the served markup: the StopExe bracket and its button must both be there.
 PAGE_NEEDLES = {
     "/panel": ["\u00b10.5 pips (1 total)", "EXECUTE STOPEXE",
-               "NEWS TRADER", "newsTrade()", "FULL MARGIN", "DECLINE"],
+               "NEWS TRADER", "newsTrade()", "FIXED POSITIONS", "FULL MARGIN",
+               "news-sizeopt full", "DECLINE"],
 }
 
 # JSON endpoints the pages call on first paint; each must answer ok=true

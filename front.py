@@ -408,13 +408,24 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   grid-column:span 2}
 .tbtn.stex:hover{filter:brightness(1.15);box-shadow:var(--glow-strong)}
 /* ---------- news panel (week of events, one release at a time) ---------- */
-.news-bg{position:fixed;inset:0;z-index:120;display:none;align-items:center;
-  justify-content:center;padding:18px;background:rgba(2,4,8,.84)}
-.news-bg.open{display:flex}
+.news-bg{position:fixed;inset:0;z-index:120;display:flex;align-items:center;
+  justify-content:center;padding:18px;background:rgba(2,4,8,.84);
+  opacity:0;visibility:hidden;pointer-events:none;
+  transition:opacity .18s ease,visibility 0s linear .18s}
+.news-bg.open{opacity:1;visibility:visible;pointer-events:auto;
+  transition-delay:0s}
 .news-panel{width:min(1020px,96vw);max-height:94vh;overflow-y:auto;
   background:var(--panel3);
   border-radius:0px;
+  scrollbar-gutter:stable;
+  transform:translateY(10px) scale(.992);opacity:0;
+  transition:transform .2s cubic-bezier(.2,.8,.2,1),opacity .2s ease;
   box-shadow:var(--glow-strong),0 34px 90px rgba(0,0,0,.7)}
+.news-bg.open .news-panel{transform:none;opacity:1}
+@media(prefers-reduced-motion:reduce){
+  .news-bg,.news-panel{transition:none}
+  .news-panel{transform:none;opacity:1}
+}
 .news-head{display:flex;align-items:center;gap:10px;padding:12px 16px;
   background:linear-gradient(90deg,rgba(255,196,77,.16),var(--panel2) 70%)}
 .news-head .title{font-size:13px;font-weight:700;letter-spacing:2.6px;
@@ -479,11 +490,49 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
 .news-cd b{color:#ffd479;font-family:ui-monospace,Consolas,monospace}
 .news-controls{display:grid;gap:10px;padding:0 16px 10px;
   grid-template-columns:repeat(auto-fit,minmax(148px,1fr))}
+.news-controls .fgroup.wide{grid-column:1/-1}
 .news-controls .seg{display:flex;gap:5px}
 .news-controls .seg .btn{flex:1;padding:6px 0}
 .news-controls select,.news-controls input{width:100%;background:var(--panel);
   border:0;color:#fff;padding:6px 8px;font-size:12px;
   outline:none;border-radius:0px;font-family:ui-monospace,Consolas,monospace}
+.news-size{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+@media(max-width:560px){.news-size{grid-template-columns:1fr}}
+.news-sizeopt{text-align:left;background:var(--panel);color:var(--txt);
+  border:1px solid var(--line2);padding:10px 12px;cursor:pointer;
+  font:inherit;transition:background .15s,border-color .15s,
+  box-shadow .15s,transform .08s;user-select:none}
+.news-sizeopt:hover{background:var(--panel2);border-color:var(--blue2)}
+.news-sizeopt:active{transform:scale(.995)}
+.news-sizeopt .so-top{display:flex;align-items:center;gap:8px;
+  font-size:10px;font-weight:700;letter-spacing:1.6px;color:var(--dim)}
+.news-sizeopt .so-dot{width:10px;height:10px;flex:none;border-radius:50%;
+  border:1px solid var(--line3);transition:background .12s,border-color .12s,
+  box-shadow .12s}
+.news-sizeopt .so-body{display:block;margin-top:8px}
+.news-sizeopt .so-val{display:block;font-size:13px;font-weight:700;
+  color:#fff;line-height:1.35}
+.news-sizeopt .so-sub{display:block;margin-top:4px;font-size:10px;
+  color:var(--dim);line-height:1.35}
+.news-sizeopt.on{border-color:var(--blue);
+  box-shadow:inset 0 0 0 1px var(--blue),var(--glow)}
+.news-sizeopt.on .so-top{color:#fff}
+.news-sizeopt.on .so-dot{background:var(--blue);border-color:var(--blue);
+  box-shadow:0 0 9px var(--blue)}
+.news-sizeopt.full{border-color:rgba(255,92,92,.45);
+  background:linear-gradient(160deg,rgba(127,29,29,.35),var(--panel))}
+.news-sizeopt.full .so-top{color:#ffb4b4}
+.news-sizeopt.full .so-dot{border-color:var(--red)}
+.news-sizeopt.full .so-val{color:#ffb4b4}
+.news-sizeopt.full.on{border-color:var(--red);
+  box-shadow:inset 0 0 0 1px var(--red),0 0 24px rgba(255,92,92,.24)}
+.news-sizeopt.full.on .so-top{color:#fff}
+.news-sizeopt.full.on .so-dot{background:var(--red);border-color:var(--red);
+  box-shadow:0 0 10px var(--red)}
+.news-sizeopt .so-input{margin-top:1px;background:var(--panel2);
+  border:1px solid var(--line2);padding:7px 9px;font-size:15px;font-weight:700;
+  color:#fff}
+.news-sizeopt .so-input:focus{border-color:var(--blue);box-shadow:var(--glow)}
 .news-quote{display:flex;gap:8px;flex-wrap:wrap;align-items:center;
   padding:0 16px 10px}
 .news-plans{padding:0 16px 10px;font-size:11px;color:var(--dim)}
@@ -497,6 +546,8 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   padding:0 16px 16px}
 .tbtn.news-trade{background:linear-gradient(160deg,#15803d,#064e2b);
   box-shadow:0 0 22px rgba(52,211,153,.22)}
+.tbtn.news-trade.fm{background:linear-gradient(160deg,#ef4444,#7f1d1d);
+  color:#fff;box-shadow:0 0 24px rgba(255,92,92,.38)}
 .tbtn.news-decline{background:linear-gradient(160deg,#7f1d1d,#3f0d0d);
   box-shadow:0 0 22px rgba(248,113,113,.18)}
 /* ---------- factory (top-level page below Scheduled Trades) ---------- */
@@ -1731,8 +1782,8 @@ refresh();setInterval(refresh,600);
    on and verifies the account is flat 5 s after the release. */
 let NW={open:false,acc:1,idx:0,high:true,events:[],map:{},pending:{},
         quotes:{},sel:{symbol:'',lot:0.01,side:'BUY',mode:'orders',positions:1},
-        plans:[],busy:false,timer:null,plansTs:0,key:'',retry:null,margin:null,
-        marginTimer:null};
+        plans:[],plansSig:'',busy:false,timer:null,plansTs:0,key:'',retry:null,
+        margin:null,marginTimer:null};
 function newsEvent(){return NW.events[NW.idx]||null}
 function newsKey(e){return String(e.dt_ms)+'|'+String(e.title)}
 async function openNews(n){
@@ -1828,7 +1879,12 @@ function newsPaint(){
       '</b> · previous <b>'+esc(e.previous||'-')+'</b></div>'+
     '<div class="news-cd" id="newsCd">-</div>'+
    '</div>';
-  newsPaintMap();newsTick()
+  newsPaintMap();newsTick();
+  if(card.animate&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+    card.animate([{opacity:.45,transform:'translateX(6px)'},
+                  {opacity:1,transform:'none'}],
+                 {duration:150,easing:'ease-out'})
+  }
 }
 function newsPaintMap(){
   const e=newsEvent(),box=$id('newsMap');
@@ -1859,7 +1915,7 @@ function newsPaintMap(){
   s.style.fontSize='10px';s.style.background='#14304d';s.style.color='#4da6ff';
   s.style.padding='2px 4px';s.style.borderRadius='3px';
   s.style.zIndex='10';s.textContent=name||'';
-  box.parentNode.appendChild(s)
+  box.appendChild(s)
 }
 function countryName(ccy){
   const e=newsEvent();if(!e)return '';
@@ -1877,10 +1933,9 @@ function newsTick(){
     else if(s>=3600)txt=Math.floor(s/3600)+'h '+Math.floor((s%3600)/60)+'m';
     else if(s>0)txt=s+'s';
     else txt='released '+(-s)+'s ago';
-    const st=e?e.status||'':'';
-    const isFullMargin=!!e&&!!st&&/full/i.test(st);
-    cd.innerHTML=(s>0?'releases in <b>':'release <b>')+esc(txt)+
-      '</b> · market '+esc(NW.sel.side)+' opens T-5 s · closer T+5 s'
+    const line=(s>0?'releases in <b>':'release <b>')+esc(txt)+
+      '</b> · market '+esc(NW.sel.side)+' opens T-5 s · closer T+5 s';
+    if(cd.dataset.line!==line){cd.innerHTML=line;cd.dataset.line=line}
   }
   if(Date.now()-(NW.plansTs||0)>5000)newsLoadPlans()
 }
@@ -1892,7 +1947,22 @@ async function newsQuotes(){
   const rows=NW.quotes[NW.acc]||[];
   if(!NW.sel.symbol||!rows.some(function(r){return r.symbol===NW.sel.symbol}))
     NW.sel.symbol=newsDefaultSymbol();
-  newsControls();newsPaintQuote()
+  if($id('newsControls')&&$id('newsSym')){
+    newsFillSymbols();newsPaintAcc();newsPaintMode();newsPaintSide()
+  }else{
+    newsControls()
+  }
+  newsPaintQuote();newsRefreshMargin()
+}
+function newsFillSymbols(){
+  const rows=NW.quotes[NW.acc]||[];
+  const list=$id('newsSymList');
+  if(list)list.innerHTML=rows.map(function(r){
+    return '<option value="'+esc(r.symbol)+'">'+esc(r.symbol)+
+      (r.bid==null?'':' · '+r.bid)+'</option>'
+  }).join('');
+  const input=$id('newsSym');
+  if(input&&input.value!==NW.sel.symbol)input.value=NW.sel.symbol||''
 }
 function newsDefaultSymbol(){
   const rows=NW.quotes[NW.acc]||[];
@@ -1905,25 +1975,15 @@ function newsDefaultSymbol(){
     return '<option value="'+esc(r.symbol)+'">'+esc(r.symbol)+
       (r.bid==null?'':' · '+r.bid)+'</option>'
   }).join('');
-  const pos=mode=>NW.sel.mode===mode;
-  const sideBtn=s=>'<button class="btn mini'+(NW.sel.side===s?' blue':'')+
-    '" onclick="newsSetSide(\\''+s+'\\')">'+s+'</button>';
-  const modeBtn=(m,label)=>'<button class="btn mini'+(pos(m)?' blue':'')+
-    '" onclick="newsSetMode(\\''+m+'\\')">'+label+'</button>';
-  let sizeBox;
-  if(NW.sel.mode==='full_margin'){
-    sizeBox='<div class="fgroup"><label>Full margin</label>'+
-      '<div class="mut" id="newsMax" style="font-size:11px;min-height:28px;'+
-      'display:flex;align-items:center">'+newsMarginText()+'</div></div>'
-  }else{
-    sizeBox='<div class="fgroup"><label>Positions</label>'+
-      '<input id="newsOrdPos" type="number" step="1" min="1" max="500" value="'+
-      Number(NW.sel.positions||1)+'" oninput="newsPickSym()"></div>'
-  }
+  const sideBtn=(id,s)=>'<button type="button" class="btn mini'+
+    (NW.sel.side===s?' blue':'')+'" id="'+id+'" onclick="newsSetSide(\\''+s+'\\')">'+
+    s+'</button>';
+  const fixedOn=NW.sel.mode==='orders', fullOn=NW.sel.mode==='full_margin';
   box.innerHTML=
    '<div class="fgroup"><label>Account</label><div class="seg">'+
-     [1,2].map(function(n){return '<button class="btn mini'+
-       (n===NW.acc?' blue':'')+'" onclick="newsSetAcc('+n+')">A'+n+'</button>'}).join('')+
+     [1,2].map(function(n){return '<button type="button" class="btn mini'+
+       (n===NW.acc?' blue':'')+'" id="newsAcc'+n+'" onclick="newsSetAcc('+n+
+       ')">A'+n+'</button>'}).join('')+
    '</div></div>'+
    '<div class="fgroup"><label>Quote · probed live</label>'+
     '<input id="newsSym" list="newsSymList" autocomplete="off" spellcheck="false" '+
@@ -1934,10 +1994,25 @@ function newsDefaultSymbol(){
     '<input id="newsLot" type="number" step="0.01" min="0.01" value="'+
     Number(NW.sel.lot||0.01).toFixed(2)+'" oninput="newsPickSym()"></div>'+
    '<div class="fgroup"><label>Direction · one per account</label>'+
-    '<div class="seg">'+sideBtn('BUY')+sideBtn('SELL')+'</div></div>'+
-   '<div class="fgroup"><label>Size</label><div class="seg">'+
-    modeBtn('orders','POSITIONS')+modeBtn('full_margin','FULL MARGIN')+
-    '</div></div>'+sizeBox
+    '<div class="seg">'+sideBtn('newsSideBuy','BUY')+sideBtn('newsSideSell','SELL')+
+    '</div></div>'+
+   '<div class="fgroup wide"><label>Position size · click one</label>'+
+    '<div class="news-size">'+
+     '<div class="news-sizeopt'+(fixedOn?' on':'')+'" id="newsSizeOrders" '+
+      'role="button" tabindex="0" onclick="newsSetMode(\\'orders\\')" '+
+      'onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\')newsSetMode(\\'orders\\')">'+
+      '<span class="so-top"><span class="so-dot"></span>FIXED POSITIONS</span>'+
+      '<span class="so-body"><input class="so-input" id="newsOrdPos" type="number" '+
+       'step="1" min="1" max="500" value="'+Number(NW.sel.positions||1)+'" '+
+       'onfocus="newsSetMode(\\'orders\\')" oninput="newsPickSym()">'+
+       '<span class="so-sub">opens exactly this many positions</span></span></div>'+
+     '<div class="news-sizeopt full'+(fullOn?' on':'')+'" id="newsSizeFull" '+
+      'role="button" tabindex="0" onclick="newsSetMode(\\'full_margin\\')" '+
+      'onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\')newsSetMode(\\'full_margin\\')">'+
+      '<span class="so-top"><span class="so-dot"></span>FULL MARGIN</span>'+
+      '<span class="so-body"><span class="so-val" id="newsMax">'+newsMarginText()+'</span>'+
+       '<span class="so-sub">opens until the broker says not enough money</span></span></div>'+
+    '</div></div>'
 }
 function newsMarginText(){
   const m=NW.margin;
@@ -1954,31 +2029,50 @@ function newsPickSym(){
   if(p)NW.sel.positions=Math.max(1,Math.min(500,parseInt(p.value,10)||1));
   newsPaintQuote();newsRefreshMargin()
 }
+function newsPaintAcc(){
+  [1,2].forEach(function(n){
+    const b=$id('newsAcc'+n);if(b)b.classList.toggle('blue',n===NW.acc)
+  })
+}
+function newsPaintSide(){
+  const buy=$id('newsSideBuy'),sell=$id('newsSideSell');
+  if(buy)buy.classList.toggle('blue',NW.sel.side==='BUY');
+  if(sell)sell.classList.toggle('blue',NW.sel.side==='SELL')
+}
+function newsPaintMode(){
+  const fixed=$id('newsSizeOrders'),full=$id('newsSizeFull');
+  if(fixed)fixed.classList.toggle('on',NW.sel.mode==='orders');
+  if(full)full.classList.toggle('on',NW.sel.mode==='full_margin');
+  const max=$id('newsMax');if(max)max.innerHTML=newsMarginText();
+  newsPaintTradeBtn()
+}
 function newsSetSide(s){
   NW.sel.side=(s==='SELL')?'SELL':'BUY';
-  newsControls();newsPaintQuote();newsRefreshMargin()
+  newsPaintSide();newsPaintQuote();newsRefreshMargin()
 }
 function newsSetMode(m){
   NW.sel.mode=(m==='full_margin')?'full_margin':'orders';
-  newsControls();newsPaintQuote();newsRefreshMargin()
+  newsPaintMode();newsPaintQuote();newsRefreshMargin()
 }
-function newsSetAcc(n){NW.acc=(+n===2)?2:1;NW.sel.symbol='';NW.margin=null;
-  newsQuotes();newsPaintPlans()}
+function newsSetAcc(n){
+  NW.acc=(+n===2)?2:1;NW.sel.symbol='';NW.margin=null;
+  newsPaintAcc();newsPaintPlans();newsQuotes()
+}
 function newsRefreshMargin(){
-  if(NW.sel.mode!=='full_margin'||!NW.sel.symbol){return}
   clearTimeout(NW.marginTimer);
+  if(!NW.sel.symbol)return;
   NW.marginTimer=setTimeout(async function(){
     try{
       const j=await api('/api/news/margin?account='+NW.acc+
         '&symbol='+encodeURIComponent(NW.sel.symbol)+
         '&side='+encodeURIComponent(NW.sel.side)+
         '&lot='+encodeURIComponent(NW.sel.lot));
-      NW.margin=j;newsPaintQuote();
-      const max=$id('newsMax');if(max)max.innerHTML=newsMarginText()
+      NW.margin=j;
     }catch(e){
-      NW.margin={known:false};newsPaintQuote();
-      const max=$id('newsMax');if(max)max.innerHTML=newsMarginText()
+      NW.margin={known:false}
     }
+    const max=$id('newsMax');if(max)max.innerHTML=newsMarginText();
+    if(NW.sel.mode==='full_margin')newsPaintQuote()
   },250)
 }
 function newsPaintQuote(){
@@ -2008,8 +2102,12 @@ function newsPaintQuote(){
 }
 function newsPaintTradeBtn(){
   const b=$id('newsTradeBtn');if(!b)return;
+  const fm=NW.sel.mode==='full_margin';
   b.textContent='TRADE '+NW.sel.side+' '+
-    (NW.sel.mode==='full_margin'?'FULL MARGIN':('x'+Number(NW.sel.positions||1)))
+    (fm?'FULL MARGIN':('x'+Number(NW.sel.positions||1)));
+  b.classList.toggle('fm',fm);
+  b.title=fm?'FULL MARGIN: opens '+NW.sel.side+' until the broker refuses, mandatory close at T+5 s'
+    :'fixed position count: opens at T-5 s, mandatory close at T+5 s'
 }
 async function newsTrade(){
   const e=newsEvent();
@@ -2037,8 +2135,12 @@ async function newsTrade(){
 async function newsLoadPlans(){
   if(!NW.open)return;
   NW.plansTs=Date.now();
-  try{const j=await api('/api/news/plans');NW.plans=j.plans||[];newsPaintPlans()}
-  catch(e){}
+  try{
+    const j=await api('/api/news/plans');
+    const rows=j.plans||[];
+    const sig=JSON.stringify(rows);
+    if(sig!==NW.plansSig){NW.plansSig=sig;NW.plans=rows;newsPaintPlans()}
+  }catch(e){}
 }
 function newsPaintPlans(){
   const box=$id('newsPlans');if(!box)return;
