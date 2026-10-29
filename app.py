@@ -335,7 +335,7 @@ def api_fullmargin_plan():
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
-    size = ("FULL MARGIN AUTO (max 5 + smaller top-ups)"
+    size = ("FULL MARGIN AUTO (whole free margin, up to 10 positions)"
             if plan["mode"] == "full_margin"
             else f"{plan['positions']}x{plan['lot']:g}")
     return _ok({"plan": plan,
@@ -803,7 +803,7 @@ def api_news_plans():
 @app.get("/api/news/margin")
 @rate_limit(max_requests=300, window=60)
 def api_news_margin():
-    """Preview fixed-lot sizing and the auto full-margin plan (max 5)."""
+    """Preview fixed-lot sizing and the auto full-margin plan."""
     try:
         account = int(request.args.get("account", 0))
         lot = float(request.args.get("lot", 0))
@@ -896,7 +896,7 @@ def api_news_plan():
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
-    size = ("FULL MARGIN AUTO (max 5 + smaller top-ups)"
+    size = ("FULL MARGIN AUTO (whole free margin, up to 10 positions)"
             if plan["mode"] == "full_margin"
             else f"{plan['positions']}x{plan['lot']:g}")
     return _ok({"plan": plan,

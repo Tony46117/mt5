@@ -7,11 +7,12 @@ ForexFactory calendar, high impact by default with an opt-out toggle).
 Choosing an event and pressing TRADE opens market positions 5 s BEFORE the
 release - never stop orders, never limits.  Only one direction is allowed
 per account: choose BUY or SELL and either a fixed number of positions or
-FULL MARGIN.  Full margin auto-sizes to at most five positions from the
-broker's exact margin requirement and spends whatever that leaves over on
-smaller top-up positions in the SAME concurrent batch; if the broker
-takes less than planned, one more wave of smaller lots follows.  No
-open-until-refused probing.
+FULL MARGIN.  Full margin splits the whole free margin across up to ten
+step-aligned positions (the affordable total split evenly, so the basket
+adds up to the margin) from the broker's exact margin requirement and
+spends whatever that leaves over on smaller top-up positions in the SAME
+concurrent batch; if the broker takes less than planned, one more wave of
+smaller lots follows.  No open-until-refused probing.
 
 The closer is mandatory.  Every position on that account is closed 5 s
 AFTER the release and the close is verified against the position book,
@@ -699,7 +700,8 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
     currency, impact); it is copied into the plan so a later feed refresh
     cannot change what was traded.  For `full_margin`, `lot` is only a
     compatibility value: the real lot is auto-sized at T-5 s from free
-    margin and capped at five positions.  Only one side may be live on an
+    margin and split across up to ten step-aligned positions.  Only one
+    side may be live on an
     account at a time - a BUY plan blocks a SELL plan until it closes.
     """
     _load()
@@ -785,8 +787,8 @@ def plan_full_margin(account: int, symbol: str, side: str, lot: float,
     """Backward-compatible alias: `n` market positions on one side.
 
     The unified news API is `plan_event()`, where a plan is either a fixed
-    number of market positions or `mode="full_margin"` (auto-size to at
-    most five positions from exact margin).  Old callers that pass a count
+    number of market positions or `mode="full_margin"` (split the whole
+    free margin across up to ten positions).  Old callers that pass a count
     keep their fixed-count behaviour; `dpips` is accepted and ignored.
     """
     return plan_event(account, symbol, lot, side, "orders", n, event)

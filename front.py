@@ -1776,8 +1776,8 @@ refresh();setInterval(refresh,600);
    Earth borders (/api/news/map) and opens MARKET BUY or SELL positions
    5 s before the release (/api/news/plan).  Only one direction is allowed
    per account: either a fixed number of positions or FULL MARGIN, which
-   auto-sizes to at most five positions from exact broker margin and
-   spends the leftover in the same batch as smaller top-ups.
+   splits the whole free margin across up to ten step-aligned positions
+   (plus smaller top-ups in the same batch) from exact broker margin.
    CLOSER is always on and verifies the account is flat 5 s after the release. */
 let NW={open:false,acc:1,idx:0,high:true,events:[],map:{},pending:{},
         quotes:{},quotesTs:0,quotesLoading:false,
@@ -2017,14 +2017,17 @@ function newsDefaultSymbol(){
       'role="button" tabindex="0" onclick="newsSetMode(\\'full_margin\\')" '+
       'onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\')newsSetMode(\\'full_margin\\')">'+
       '<span class="so-top"><span class="so-dot"></span>FULL MARGIN</span>'+
-      '<span class="so-body"><span class="so-val" id="newsMax">'+newsMarginText()+'</span>'+        '<span class="so-sub">up to 5 positions · smaller top-ups in the same batch</span></span></div>'+
+      '<span class="so-body"><span class="so-val" id="newsMax">'+newsMarginText()+'</span>'+        '<span class="so-sub">up to 10 positions · spends the whole free margin</span></span></div>'+
     '</div></div>'
 }
 function newsAutoLabel(){
   const m=NW.margin,f=(m&&m.full_margin)||{};
-  if(!m||!m.known||!f.known)return 'AUTO ≤5';
+  if(!m||!m.known||!f.known)return 'AUTO';
   if(Number(f.positions||0)<1||Number(f.lot||0)<=0)return 'NO FIT';
-  return Number(f.positions)+' × '+Number(f.lot).toFixed(2);
+  const rng=(f.lot_min!=null&&Number(f.lot_min)<Number(f.lot))
+    ? Number(f.lot_min).toFixed(2)+'-'+Number(f.lot).toFixed(2)
+    : Number(f.lot).toFixed(2);
+  return Number(f.positions)+' × '+rng;
 }
 function newsMarginText(){
   const m=NW.margin;
@@ -2033,9 +2036,11 @@ function newsMarginText(){
   const f=m.full_margin||{};
   if(!f.known||Number(f.positions||0)<1||Number(f.lot||0)<=0)
     return 'not enough free margin for the broker minimum lot';
-  return '<b>'+Number(f.positions)+' × '+fmt(f.lot,2)+'</b> positions · free '+
-    fmt(m.free_margin,2)+' '+esc(m.currency||'')+
-    ' · ~'+fmt(f.margin_per_position,2)+' / position';
+  const rng=(f.lot_min!=null&&Number(f.lot_min)<Number(f.lot))
+    ? fmt(f.lot_min,2)+'-'+fmt(f.lot,2) : fmt(f.lot,2);
+  return '<b>'+Number(f.positions)+' × '+rng+'</b> positions · '+
+    fmt(f.total_lot,2)+' lot total · free '+
+    fmt(m.free_margin,2)+' '+esc(m.currency||'');
 }
 function newsPlanSize(p){
   const full=String(p.mode||'orders')==='full_margin';
@@ -2045,7 +2050,7 @@ function newsPlanSize(p){
     return Math.max(0,Number(p.opened||0))+'/'+Number(p.exec_positions)+
       ' × '+Number(p.exec_lot!=null?p.exec_lot:p.lot).toFixed(2);
   }
-  return 'AUTO ≤5';
+  return 'AUTO';
 }
 function newsPickSym(){
   const s=$id('newsSym'),l=$id('newsLot'),p=$id('newsOrdPos');
@@ -2131,7 +2136,7 @@ function newsPaintTradeBtn(){
   b.textContent='TRADE '+NW.sel.side+' '+
     (fm?newsAutoLabel():('x'+Number(NW.sel.positions||1)));
   b.classList.toggle('fm',fm);
-  b.title=fm?'FULL MARGIN: auto-sizes up to 5 positions from exact margin + smaller top-ups in the same batch, mandatory close at T+5 s'
+  b.title=fm?'FULL MARGIN: splits the whole free margin across up to 10 step-aligned positions plus smaller top-ups in the same batch, mandatory close at T+5 s'
     :'fixed position count: opens at T-5 s, mandatory close at T+5 s'
 }
 async function newsTrade(){
@@ -2566,7 +2571,7 @@ function renderSched(){
    const est=(full&&!p.fired_ms)?NEWS_EST[newsEstKey(p)]:null;
    const autoN=(full&&p.fired_ms&&p.exec_positions!=null)
      ? (Math.max(0,Number(p.opened||0))+'/'+Number(p.exec_positions))
-     : (est&&est.n!=null?String(est.n):'AUTO ≤5');
+     : (est&&est.n!=null?String(est.n):'AUTO');
    return {
     id: 'news-'+p.id,
     news_id: String(p.id),

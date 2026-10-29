@@ -121,7 +121,7 @@ def stopexe_defaults() -> None:
 
 
 def marketexe_defaults() -> None:
-    """News execution is market orders; full margin auto-sizes to 5."""
+    """News execution is market orders; full margin spends the whole margin."""
     import executor
     import marketexe
     import spot
@@ -141,7 +141,7 @@ def marketexe_defaults() -> None:
     est = marketexe.estimate_positions(1, "XAUUSD", "BUY", 0.01)
     assert est["margin_per_lot"] == 800.0, est
     assert est["margin_per_position"] == 8.0, est
-    assert est["positions"] == 5, est
+    assert est["positions"] == 10, est
     assert est["margin_source"] == "formula", est
 
     class FakeMarginSender:
@@ -159,23 +159,29 @@ def marketexe_defaults() -> None:
     assert est["margin_source"] == "broker", est
     assert est["margin_per_lot"] == 1012.0, est
     assert est["margin_per_position"] == 101.2, est
-    assert est["positions"] == 5, est
-    assert est["full_margin"]["positions"] == 5, est
-    assert est["full_margin"]["lot"] == 0.19, est
-    # The margin the sizing leaves over (step rounding + safety factor)
-    # is sized into SMALLER positions that ride in the same batch.
-    assert est["full_margin"]["topup_lots"] == [0.01], est
-    assert est["full_margin"]["requested"] == 6, est
-    assert est["full_margin"]["margin_total"] + \
-        est["full_margin"]["topup_margin"] <= 1000.0, est
+    # 1000 / 101.2 = 9.88 -> nine of those positions fit (cap is ten).
+    assert est["positions"] == 9, est
+    full = est["full_margin"]
+    assert full["positions"] == 10, full
+    # The affordable TOTAL is split across many positions (not a handful
+    # of large lots), and the step remainder goes to the first ones.
+    assert full["lots"] == [0.1] * 6 + [0.09] * 4, full
+    assert full["lot"] == 0.1 and full["lot_min"] == 0.09, full
+    # Step rounding + the safety factor are sized into SMALLER positions
+    # that ride in the same batch...
+    assert full["topup_lots"] == [0.01, 0.01], full
+    assert full["requested"] == 12, full
+    # ...so the basket adds up to the full step-aligned free margin.
+    assert full["total_lot"] == 0.98, full
+    assert full["margin_total"] + full["topup_margin"] <= 1000.0, full
 
     funds["margin_free"] = 500.0
     small = marketexe.full_margin_sizing(1, "XAUUSDc", "BUY")
-    assert small["positions"] == 5, small
-    assert small["lot"] == 0.09, small
-    assert small["margin_total"] <= 500.0, small
-    # The top-up never spends past the free margin either.
-    assert small["topup_positions"] == 3, small
+    assert small["positions"] == 10, small
+    assert small["lots"] == [0.05] * 8 + [0.04] * 2, small
+    assert small["topup_lots"] == [0.01], small
+    # 500 / 1012 = 0.494 -> 0.49 lots is every step-aligned lot that fits.
+    assert small["total_lot"] == 0.49, small
     assert small["margin_total"] + small["topup_margin"] <= 500.0, small
 
     funds["margin_free"] = 42.0
@@ -184,6 +190,53 @@ def marketexe_defaults() -> None:
     assert small["lot"] == 0.01, small
     # Below one extra minimum-lot margin there is nothing to top up with.
     assert small["topup_positions"] == 0, small
+    assert small["total_lot"] == 0.04, small
+
+    # The reported live case: two 690 USC accounts came out at 0.46 lot
+    # when the full-margin pipeline should have spent 690/1250 = 0.55 lot.
+    # Free margin is now split into many positions that add up to it.
+    exact = marketexe._margin_per_lot_detail
+    marketexe._margin_per_lot_detail = lambda *a, **k: (1250.0, "broker", "test")
+    try:
+        for free, want_lot in ((690.0, 0.55), (1002.0, 0.80)):
+            funds["margin_free"] = free
+            case = marketexe.full_margin_sizing(1, "XAUUSDc", "BUY")
+            assert case["positions"] > 5, case
+            assert case["lots"] == sorted(case["lots"], reverse=True), case
+            assert case["total_lot"] == want_lot, case
+            assert case["margin_total"] + case["topup_margin"] <= free, case
+            assert case["margin_total"] + case["topup_margin"] >= \
+                (want_lot - 0.01) * 1250.0, case
+    finally:
+        marketexe._margin_per_lot_detail = exact
+
+    # The same sizing serves standard pairs, not just cent accounts: a
+    # standard FX pair charged 1:30 margin, and an index quoted in 0.1-lot
+    # steps (the split must never invent a below-step position).
+    marketexe._margin_per_lot_detail = lambda *a, **k: (3333.0, "broker", "test")
+    try:
+        fx_meta = dict(meta, broker_symbol="EURUSD", volume_min=0.01,
+                       volume_step=0.01, volume_max=100.0)
+        fx = marketexe.full_margin_sizing(1, "EURUSD", "BUY", meta=fx_meta)
+        assert fx["positions"] == 10, fx
+        assert fx["lots"] == sorted(fx["lots"], reverse=True), fx
+        assert fx["total_lot"] == 0.30, fx
+        assert fx["margin_total"] + fx["topup_margin"] <= 1000.0, fx
+    finally:
+        marketexe._margin_per_lot_detail = exact
+    marketexe._margin_per_lot_detail = lambda *a, **k: (500.0, "broker", "test")
+    try:
+        idx_meta = dict(meta, broker_symbol="US500", volume_min=0.1,
+                        volume_step=0.1, volume_max=50.0)
+        idx = marketexe.full_margin_sizing(1, "US500", "BUY", meta=idx_meta)
+        assert min(idx["lots"]) >= 0.1 - 1e-9, idx
+        assert all(abs(l * 10 - round(l * 10)) < 1e-9
+                   for l in idx["lots"]), idx
+        assert idx["lots"] == sorted(idx["lots"], reverse=True), idx
+        assert idx["total_lot"] == 2.0, idx
+        assert idx["margin_total"] + idx["topup_margin"] <= 1000.0, idx
+    finally:
+        marketexe._margin_per_lot_detail = exact
     funds["margin_free"] = 1000.0
 
     class FakeSender:
@@ -205,29 +258,42 @@ def marketexe_defaults() -> None:
                     rows.append((False, "retcode 10019 - not enough money"))
             return rows
 
-    fake = FakeSender(capacity=5)
+    fake = FakeSender(capacity=20)
     executor.sender_for = lambda account: fake
     spot.resolve_symbol = lambda symbol, account: symbol
     out = marketexe.place_full_margin(1, "XAUUSDc", "BUY", 0.10)
-    assert out["opened"] == 5, out
-    assert out["requested"] == 5, out
-    assert out["lot"] == 0.19, out
+    assert out["opened"] == 10, out
+    assert out["requested"] == 10, out
+    assert out["lot"] == 0.10, out
     assert out["not_enough_money"] is False, out
-    # 5 sized + 1 smaller top-up, all in ONE concurrent batch.
-    assert fake.waves == [6], fake.waves
-    assert out["topup"]["requested"] == 1, out
-    assert out["total_opened"] == 5, out
+    # 10 split positions + 2 smaller top-ups, all in ONE concurrent batch.
+    assert fake.waves == [12], fake.waves
+    assert out["topup"]["requested"] == 2, out
+    assert out["topup"]["opened"] == 2, out
+    assert out["total_opened"] == 12, out
+    assert out["total_lot"] == 0.98, out
+
+    fake = FakeSender(capacity=5)
+    executor.sender_for = lambda account: fake
+    out = marketexe.place_full_margin(1, "XAUUSDc", "BUY", 0.10)
+    assert out["opened"] == 5, out
+    assert out["requested"] == 10, out
+    assert out["not_enough_money"] is True, out
+    # A short basket leaves margin unspent: one more wave, SMALLER lots.
+    assert fake.waves[0] == 12, fake.waves
+    assert len(fake.waves) == 2, fake.waves
+    assert all(float(v) < 0.10 for v in fake.wave_lots[1]), fake.wave_lots
+    assert out["topup"]["opened"] == 0, out
 
     fake = FakeSender(capacity=3)
     executor.sender_for = lambda account: fake
     out = marketexe.place_full_margin(1, "XAUUSDc", "BUY", 0.10)
     assert out["opened"] == 3, out
-    assert out["rejected"] == 2, out
+    assert out["rejected"] == 7, out
     assert out["not_enough_money"] is True, out
-    # A short basket leaves margin unspent: one more wave, SMALLER lots.
-    assert fake.waves[0] == 6, fake.waves
+    assert fake.waves[0] == 12, fake.waves
     assert len(fake.waves) == 2, fake.waves
-    assert all(float(v) < 0.19 for v in fake.wave_lots[1]), fake.wave_lots
+    assert all(float(v) < 0.10 for v in fake.wave_lots[1]), fake.wave_lots
     assert out["topup"]["opened"] == 0, out
 
     # A batch whose acks were lost but whose fills landed must report what
@@ -248,7 +314,7 @@ def marketexe_defaults() -> None:
         marketexe._book_count = saved_book
     assert out["opened"] == 4, out
     assert out["recovered"] == 4, out
-    assert "4/5" in out["detail"], out
+    assert "4/10" in out["detail"], out
     assert "position book" in out["detail"], out
     # The un-acked top-up is reported, not silently folded into the basket.
     assert "top-up" in out["detail"], out
@@ -664,8 +730,8 @@ def main() -> int:
 
         try:
             marketexe_defaults()
-            print("OK   marketexe <- market orders, full margin 5x auto-sized "
-                  "in one batch")
+            print("OK   marketexe <- market orders, full margin split across "
+                  "many positions and spent in one batch")
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"marketexe defaults: {exc}")
             print(f"FAIL marketexe <- {exc}", file=sys.stderr)
