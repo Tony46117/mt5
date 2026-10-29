@@ -7,7 +7,7 @@ ForexFactory calendar, high impact by default with an opt-out toggle).
 Choosing an event and pressing TRADE opens market positions 5 s BEFORE the
 release - never stop orders, never limits.  Only one direction is allowed
 per account: choose BUY or SELL and either a fixed number of positions or
-FULL MARGIN.  Full margin splits the whole free margin across up to ten
+FULL MARGIN.  Full margin splits the whole free margin across up to five
 step-aligned positions (the affordable total split evenly, so the basket
 adds up to the margin) from the broker's exact margin requirement and
 spends whatever that leaves over on smaller top-up positions in the SAME
@@ -700,7 +700,7 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
     currency, impact); it is copied into the plan so a later feed refresh
     cannot change what was traded.  For `full_margin`, `lot` is only a
     compatibility value: the real lot is auto-sized at T-5 s from free
-    margin and split across up to ten step-aligned positions.  Only one
+    margin and split across up to five step-aligned positions.  Only one
     side may be live on an
     account at a time - a BUY plan blocks a SELL plan until it closes.
     """
@@ -788,7 +788,7 @@ def plan_full_margin(account: int, symbol: str, side: str, lot: float,
 
     The unified news API is `plan_event()`, where a plan is either a fixed
     number of market positions or `mode="full_margin"` (split the whole
-    free margin across up to ten positions).  Old callers that pass a count
+    free margin across up to five positions).  Old callers that pass a count
     keep their fixed-count behaviour; `dpips` is accepted and ignored.
     """
     return plan_event(account, symbol, lot, side, "orders", n, event)

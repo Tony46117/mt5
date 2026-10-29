@@ -99,7 +99,7 @@ shortcut (`setup`, `run`, `stop`, `docker`, `logs`, `shell`, `down`,
 | `executor.py`   | The only way Python trades. `SendCommand` file protocol, batched concurrent orders, `FutureTradeScheduler` with CAS claims, fire-latency control, 500 ms retries. |
 | `app.py`        | Flask web panel (port 8000): manual trading buttons, pending-order ticket, schedule management, news plans, health endpoint. Also runs the schedule executor, metrics observer, broker prober and news closer. Orders only ever come from an explicit click, a stored schedule or an explicitly armed news plan. |
 | `factory.py`    | ForexFactory calendar fetch, Natural Earth geometry and the browser Factory HUD data (globe dots, borders, country centres). `app.py` imports it for `/factory`, `/api/factory/*` and the news map; the standalone tkinter HUD is optional. |
-| `marketexe.py`  | Concurrent market-order waves and full-margin auto-sizing. The news trader uses it to open one direction per account (fixed count, or the whole free margin split across up to ten step-aligned positions plus smaller top-ups that spend any leftover in the same batch), with no pending stops or limits. |
+| `marketexe.py`  | Concurrent market-order waves and full-margin auto-sizing. The news trader uses it to open one direction per account (fixed count, or the whole free margin split across up to five step-aligned positions plus smaller top-ups that spend any leftover in the same batch), with no pending stops or limits. |
 | `close.py`      | Database-free concurrent close of all positions (one atomic `CLOSEALL` per terminal). |
 | `monitor.py`    | Dual-account live dashboard: open positions only, strict identity checks, no event log. |
 | `session.py`    | Obfuscated credential store (`session.json`), stat-validated on every read so account changes propagate live across all processes. |
@@ -333,7 +333,7 @@ paths and file ownership stay consistent.
   before the release - no stop orders or limits. Pick one direction
   (BUY or SELL; never both on one account) and either a fixed position
   count or **FULL MARGIN**, which floors the affordable total lots to the
-  broker step and splits them across up to ten step-aligned positions from
+  broker step and splits them across up to five step-aligned positions from
   the broker's exact margin (the step remainder goes to the first
   positions, so the basket adds up to the full margin), then spends
   whatever the safety factor still leaves over on smaller positions

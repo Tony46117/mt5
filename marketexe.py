@@ -9,7 +9,8 @@ written before the EA's next drain, so every fill in that wave is
 flighted concurrently instead of one round trip per position.
 
 Full margin spends the whole free margin (less a small safety reserve)
-across many step-aligned positions instead of a handful of large ones.
+across several large step-aligned positions instead of one outsized
+one or a handful that leave margin unspent.
 It floors the affordable TOTAL lots to the broker step, spreads that
 total as evenly as the step permits and hands the step remainder to the
 first positions, so the basket adds up to the full margin instead of
@@ -47,14 +48,15 @@ MARKET_COMMENT = "news"
 # One wave stays below the EA's ASYNC_MAX (64) so no open request is aged
 # out of the async tracking table before its result is reported.
 MARKET_BATCH = 50
-# Full margin is spread over many positions: splitting the affordable
-# TOTAL lots (rather than flooring a fixed handful of large ones) is what
-# makes the basket add up to the whole free margin.  The cap keeps the
-# batch small enough that entry and the T+5 s close stay fast.
-FULL_MARGIN_MAX_POSITIONS = 10
+# Full margin is spread over several large positions: splitting the
+# affordable TOTAL lots (rather than flooring a fixed handful of large
+# ones) is what makes the basket add up to the whole free margin.  Five
+# keeps each position big and the batch fast; more than that only shrinks
+# every order towards the broker minimum.
+FULL_MARGIN_MAX_POSITIONS = 5
 # The margin the sizing leaves unspent (safety factor + step rounding) is
 # spent on at most this many SMALLER positions, added to the same batch.
-FULL_MARGIN_TOPUP_MAX = 10
+FULL_MARGIN_TOPUP_MAX = 5
 # Keep a little free margin for the price move between sizing and fill.
 FULL_MARGIN_SAFETY = 0.98
 MAX_POSITIONS = 500
@@ -815,7 +817,7 @@ def place_full_margin(account: int, symbol: str, side: str, lot: float,
                       timeout: float = 20.0,
                       deadline: float | None = None,
                       cancel=None) -> dict:
-    """Split the whole free margin across many positions in one batch.
+    """Split the whole free margin across several large positions in one batch.
 
     The sized basket is `sizing["lots"]`: up to `FULL_MARGIN_MAX_POSITIONS`
     step-aligned positions, biggest first, that together add up to the

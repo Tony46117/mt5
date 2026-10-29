@@ -335,7 +335,7 @@ def api_fullmargin_plan():
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
-    size = ("FULL MARGIN AUTO (whole free margin, up to 10 positions)"
+    size = ("FULL MARGIN AUTO (whole free margin, up to 5 positions)"
             if plan["mode"] == "full_margin"
             else f"{plan['positions']}x{plan['lot']:g}")
     return _ok({"plan": plan,
@@ -896,7 +896,7 @@ def api_news_plan():
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
-    size = ("FULL MARGIN AUTO (whole free margin, up to 10 positions)"
+    size = ("FULL MARGIN AUTO (whole free margin, up to 5 positions)"
             if plan["mode"] == "full_margin"
             else f"{plan['positions']}x{plan['lot']:g}")
     return _ok({"plan": plan,

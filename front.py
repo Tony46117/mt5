@@ -1776,7 +1776,7 @@ refresh();setInterval(refresh,600);
    Earth borders (/api/news/map) and opens MARKET BUY or SELL positions
    5 s before the release (/api/news/plan).  Only one direction is allowed
    per account: either a fixed number of positions or FULL MARGIN, which
-   splits the whole free margin across up to ten step-aligned positions
+   splits the whole free margin across up to five step-aligned positions
    (plus smaller top-ups in the same batch) from exact broker margin.
    CLOSER is always on and verifies the account is flat 5 s after the release. */
 let NW={open:false,acc:1,idx:0,high:true,events:[],map:{},pending:{},
@@ -2017,7 +2017,7 @@ function newsDefaultSymbol(){
       'role="button" tabindex="0" onclick="newsSetMode(\\'full_margin\\')" '+
       'onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\')newsSetMode(\\'full_margin\\')">'+
       '<span class="so-top"><span class="so-dot"></span>FULL MARGIN</span>'+
-      '<span class="so-body"><span class="so-val" id="newsMax">'+newsMarginText()+'</span>'+        '<span class="so-sub">up to 10 positions · spends the whole free margin</span></span></div>'+
+      '<span class="so-body"><span class="so-val" id="newsMax">'+newsMarginText()+'</span>'+        '<span class="so-sub">up to 5 positions · spends the whole free margin</span></span></div>'+
     '</div></div>'
 }
 function newsAutoLabel(){
@@ -2136,7 +2136,7 @@ function newsPaintTradeBtn(){
   b.textContent='TRADE '+NW.sel.side+' '+
     (fm?newsAutoLabel():('x'+Number(NW.sel.positions||1)));
   b.classList.toggle('fm',fm);
-  b.title=fm?'FULL MARGIN: splits the whole free margin across up to 10 step-aligned positions plus smaller top-ups in the same batch, mandatory close at T+5 s'
+  b.title=fm?'FULL MARGIN: splits the whole free margin across up to 5 large step-aligned positions plus smaller top-ups in the same batch, mandatory close at T+5 s'
     :'fixed position count: opens at T-5 s, mandatory close at T+5 s'
 }
 async function newsTrade(){
