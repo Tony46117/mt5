@@ -22,6 +22,21 @@ Two coding agents are editing this working tree at the same time
   live feed nor a cached calendar.
 - Not touching `marketexe.py` or `ci_smoke.py`.
 
+## Chart page + smoke test (2026-10-30)
+
+- `front.py`: the `/charts` bundle was dead in the browser - a
+  Python-escaped `\n` inside a JS string literal broke the entire script,
+  so no candles drew and no indicator/drawing button was bound. Fixed,
+  plus a half-bar offset in click->time mapping, an 8 s abort so one hung
+  `/api/charts` request cannot freeze the 250 ms poll forever, no stale
+  candles after a timeframe switch, and polling paused while the tab is
+  hidden.
+- `ci_smoke.py`: added `check_page_scripts()`, which runs `node --check`
+  over every inline `<script>` on every page (skipped when node is
+  absent). Markup-only checks let the dead chart script pass CI; this
+  fails it instead. Freebuff owns this file - the change is additive and
+  touches no existing check.
+
 ## Both
 
 - Check `git status` / `git diff` before staging or committing; only stage

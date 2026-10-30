@@ -12,8 +12,11 @@ mode, a throwaway machine key) with no Wine/MT5 present, waits for
 /health, then loads every page the sidebar offers plus the JSON
 endpoints the UI calls on first paint.  A page passes only when it comes
 back 200 AND carries its own title (so a half-rendered template or a
-500 page that still returns HTML is caught), and the panel must show the
-StopExe bracket the desk is currently trading.
+500 page that still returns HTML is caught), must carry the page's own
+markup needles, and its inline JavaScript must parse (``node --check``,
+skipped when node is absent) - a syntax error kills the whole script in
+the browser while leaving the markup intact.  The panel must also show
+the StopExe bracket the desk is currently trading.
 
 Exit codes: 0 = everything rendered, 1 = a check failed, 2 = the app
 never came up.
@@ -24,10 +27,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -76,6 +82,54 @@ def fetch(url: str, timeout: float = 10.0) -> tuple[int, bytes]:
             return r.status, r.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
+
+
+def check_page_scripts(base: str) -> None:
+    """Every inline <script> on every page must parse as JavaScript.
+
+    A page can render perfectly - every marker present, HTTP 200 - while its
+    script is dead, because the browser throws away the whole block on one
+    syntax error.  That is exactly how /charts shipped blank with no working
+    indicator or drawing buttons: Python string escaping had turned a '\\n'
+    inside a JS literal into a real newline.  Markup checks cannot see it, so
+    the script is handed to `node --check` when node is available.
+    """
+    node = shutil.which("node")
+    if not node:
+        print("SKIP page js     <- node not installed, inline scripts unchecked")
+        return
+    broken: list[str] = []
+    checked = 0
+    for path in PAGES:
+        code, body = fetch(base + path)
+        if code != 200:
+            continue                    # already reported by the page loop
+        text = body.decode("utf-8", errors="replace")
+        for n, src in enumerate(re.findall(r"<script>(.*?)</script>", text, re.S), 1):
+            if not src.strip():
+                continue
+            checked += 1
+            fd, name = tempfile.mkstemp(suffix=".js", text=True)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(src)
+                res = subprocess.run([node, "--check", name],
+                                     capture_output=True, text=True)
+            finally:
+                os.unlink(name)
+            if res.returncode != 0:
+                detail = " ".join(
+                    (res.stderr.strip().splitlines() or ["syntax error"])[:3])
+                broken.append(f"{path} script #{n}: {detail}")
+                break                   # one report per page is enough
+    if broken:
+        for item in broken:
+            print(f"FAIL page js     <- {item}", file=sys.stderr)
+        raise AssertionError(
+            f"{len(broken)} page script(s) do not parse - the page would be "
+            f"dead in the browser even though its markup rendered")
+    print(f"OK   page js     <- {checked} inline script(s) on {len(PAGES)} "
+          f"pages parse (node --check)")
 
 
 def stopexe_defaults() -> None:
@@ -791,6 +845,11 @@ def main() -> int:
                 print(f"FAIL {path:<11} <- {problem}", file=sys.stderr)
             else:
                 print(f"OK   {path:<11} <- 200, {len(body)} bytes, rendered {marker!r}")
+
+        try:
+            check_page_scripts(base)
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"page scripts: {exc}")
 
         # The globe map is ~1.4 MB of JSON; it must ship gzipped (~140 KB)
         # or the Factory page takes seconds to paint on a slow link.

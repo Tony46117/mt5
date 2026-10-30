@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import logging
 import os
 import signal
@@ -11,6 +12,7 @@ import sys
 import threading
 import time
 from functools import wraps
+from pathlib import Path
 from typing import Callable
 
 from flask import Flask, Response, jsonify, request
@@ -115,7 +117,6 @@ def page_charts():
 @app.get("/api/factory/map")
 @rate_limit(max_requests=60, window=60)
 def api_factory_map():
-    global _factory_map_gzip
     try:
         payload = _factory_map_payload()
     except Exception as exc:
@@ -124,13 +125,8 @@ def api_factory_map():
     accepts_gzip = "gzip" in str(
         request.headers.get("Accept-Encoding") or "").lower()
     if accepts_gzip:
-        if _factory_map_gzip is None:
-            import gzip
-            import json as _json
-            _factory_map_gzip = gzip.compress(
-                _json.dumps(payload, separators=(",", ":")).encode("utf-8"),
-                compresslevel=6, mtime=0)
-        resp = Response(_factory_map_gzip, mimetype="application/json")
+        resp = Response(_factory_map_gzip_bytes(payload),
+                        mimetype="application/json")
         resp.headers["Content-Encoding"] = "gzip"
     else:
         resp = jsonify(payload)
@@ -559,9 +555,53 @@ _factory_map_cache: dict | None = None
 # with the payload and cached with it.
 _factory_map_gzip: bytes | None = None
 _factory_map_lock = threading.Lock()
+_factory_map_gzip_lock = threading.Lock()
 _factory_state_lock = threading.Lock()
 _factory_news: dict = {"events": [], "source": "loading", "ts": 0.0,
                        "last_try": 0.0, "busy": False, "error": ""}
+# Last good feed on disk.  A restart used to paint the Factory globe and the
+# panel's event ladder empty until a ForexFactory round trip (up to the 6 s
+# timeout, longer on a bad network) came back.  Loading the previous feed at
+# boot means the markers are there on the first frame; the stale age shown in
+# the HUD is honest, and the normal refresh replaces it in the background.
+_FACTORY_NEWS_CACHE = (Path(__file__).resolve().parent / "data" /
+                       "factory_news.json")
+
+
+def _factory_news_load_cache() -> None:
+    try:
+        raw = json.loads(_FACTORY_NEWS_CACHE.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    events = raw.get("events") if isinstance(raw, dict) else None
+    if not isinstance(events, list):
+        return
+    rows = [e for e in events if isinstance(e, dict) and e.get("dt")]
+    if not rows:
+        return
+    try:
+        ts = float(raw.get("ts") or 0.0)
+    except (TypeError, ValueError):
+        ts = 0.0
+    with _factory_state_lock:
+        _factory_news["events"] = rows
+        _factory_news["source"] = f"{raw.get('source') or 'feed'} (cached)"
+        _factory_news["ts"] = ts
+        _factory_news["error"] = ""
+
+
+def _factory_news_save_cache(rows: list[dict], source: str, ts: float) -> None:
+    try:
+        _FACTORY_NEWS_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _FACTORY_NEWS_CACHE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"events": rows, "source": source, "ts": ts},
+                                  separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, _FACTORY_NEWS_CACHE)
+    except OSError as exc:
+        log.warning(f"factory news: could not persist the feed: {exc}")
+
+
+_factory_news_load_cache()
 
 
 def _factory_b64(raw: bytes) -> str:
@@ -719,6 +759,29 @@ def _factory_map_payload() -> dict:
         return _factory_map_cache
 
 
+def _factory_map_gzip_bytes(payload: dict) -> bytes:
+    """The compressed map payload, built once and shared by all callers.
+
+    Lifted out of the route so the boot-time warm-up thread can build it too:
+    the 1.4 MB payload + gzip costs ~1.1 s cold, which was landing on the
+    first visitor's request.  The lock stops a request and the warm-up from
+    compressing the same payload twice.
+    """
+    global _factory_map_gzip
+    blob = _factory_map_gzip
+    if blob is not None:
+        return blob
+    with _factory_map_gzip_lock:
+        blob = _factory_map_gzip
+        if blob is None:
+            import gzip
+            blob = gzip.compress(
+                json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+                compresslevel=6, mtime=0)
+            _factory_map_gzip = blob
+    return blob
+
+
 def _factory_news_worker() -> None:
     rows: list[dict] = []
     source = "unavailable"
@@ -750,6 +813,9 @@ def _factory_news_worker() -> None:
             _factory_news["error"] = err or source or "feed returned no events"
         _factory_news["ts"] = time.time()
         _factory_news["busy"] = False
+        ts, kept_source = _factory_news["ts"], _factory_news["source"]
+    if rows:
+        _factory_news_save_cache(rows, kept_source, ts)
 
 
 def _factory_news_snapshot(force: bool = False) -> dict:
@@ -771,6 +837,30 @@ def _factory_news_snapshot(force: bool = False) -> dict:
                 "age_s": (round(max(0.0, now - c["ts"]), 1)
                           if c["ts"] else None),
                 "loading": c["busy"], "error": c["error"]}
+
+
+def _factory_warm() -> None:
+    """Build the globe payload and prime the calendar off the request path.
+
+    Measured cold on this box before the warm-up existed: /api/factory/map
+    took 1.06 s (dense lattice + gzip) and /api/factory/news returned an
+    empty event list until the first ForexFactory reply landed.  Both are
+    done in a daemon at boot instead, so the Factory page and the globe's
+    markers are there on the first frame.
+    """
+    t0 = time.perf_counter()
+    try:
+        _factory_news_snapshot(force=True)
+    except Exception as exc:                       # noqa: BLE001 - logged
+        log.warning(f"factory warm-up: calendar failed: {exc}")
+    try:
+        payload = _factory_map_payload()
+        _factory_map_gzip_bytes(payload)
+    except Exception as exc:                       # noqa: BLE001 - logged
+        log.warning(f"factory warm-up: globe map failed: {exc}")
+        return
+    log.info(f"factory warm-up: {payload['dot_count']:,} dots + gzip ready "
+             f"in {(time.perf_counter() - t0) * 1000:.0f} ms")
 
 # ---------------- news module (release bracket + closer) ----------------
 # The panel's NEWS button slides through the week's calendar (the same
@@ -2028,6 +2118,10 @@ def main() -> int:
     # re-arm news brackets saved before a restart - a release 20 minutes
     # out must not be dropped because the app bounced
     news_mod.start()
+    # the Factory page must not pay for the globe payload or the calendar on
+    # its first visit - build both here, behind the boot log
+    threading.Thread(target=_factory_warm, daemon=True,
+                     name="factory-warm").start()
 
     def _shutdown(*_):
         log.info("shutting down - stopping scheduler + metrics observer...")

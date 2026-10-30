@@ -3311,6 +3311,9 @@ async function loadMap(){
  try{
   const j=await api('/api/factory/map');
   FMAP=decodeMap(j);
+  /* markers that arrived before the map can only be coloured once it is
+     here - do it now instead of waiting for the next 500 ms fastTick */
+  recomputeAlerts();
   $id('mapSrc').textContent=FMAP.source+' \u00b7 '+Math.round(FMAP.n/1000)+'k dots';
   $id('dotsN').textContent=FMAP.n.toLocaleString();
   const pill=$id('sysPill');if(pill)pill.className='status-pill';
@@ -4157,6 +4160,7 @@ function chSetTf(tf){
  if(+tf===+CH.tf)return;
  CH.tf=+tf;CH.offset=0;CH.follow=true;CH.pending=null;CH.preview=null;
  CH.measure=null;CH.hoverIdx=-1;
+ CH.bars=[];  // never paint the old timeframe's candles under the new label
  const m=(CH.tfs||[]).find(function(x){return +x[1]===+tf});
  CH.label=m?m[0]:String(tf)+'s';
  $id('chTf').textContent=CH.label;
@@ -4169,7 +4173,7 @@ function chLegendHTML(b,idx){
   '<span style="color:'+col+'">   O '+chNum(b.o)+'  H '+chNum(b.h)+
   '  L '+chNum(b.l)+'  C '+chNum(b.c)+'  '+
   (chg>=0?'+':'')+chg.toFixed(2)+'%</span>'+
-  '\n<span style="color:'+TV.dim+'">'+
+  '\\n<span style="color:'+TV.dim+'">'+
   new Date(b.t*1000).toLocaleString('en-GB')+' · V '+chVol(b.v)+'</span>';
  const c=CH.calc;
  if(c&&idx!=null){
@@ -4187,7 +4191,7 @@ function chLegendHTML(b,idx){
   if(CH.ind.macd&&c.macd.macd[idx]!=null){
    bits.push('<span style="color:#42a5f5">MACD '+chNum(c.macd.macd[idx])+'</span>');
    if(c.macd.signal[idx]!=null)bits.push('<span style="color:#ff9800">SIG '+chNum(c.macd.signal[idx])+'</span>')}
-  if(bits.length)out+='\n'+bits.join('  ')}
+  if(bits.length)out+='\\n'+bits.join('  ')}
  return out}
 function chPaintMeta(){
  const q=CH.quote||{};
@@ -4225,9 +4229,14 @@ async function chLoad(force){
  if(CH.loading){if(force)CH_PENDING=true;return}
  CH.loading=true;
  const req=++CH_REQ;
+ /* a request that never settles used to leave CH.loading stuck true, so the
+    250 ms poll returned immediately forever and the chart froze until a
+    reload.  Abort it instead, and the finally below clears the flag. */
+ const ctl=(typeof AbortController!=='undefined')?new AbortController():null;
+ const abort=ctl?setTimeout(function(){ctl.abort()},8000):null;
  try{
   const j=await api('/api/charts?symbol='+encodeURIComponent(CH.symbol||'')+
-   '&tf='+CH.tf+'&n=700');
+   '&tf='+CH.tf+'&n=700',ctl?{signal:ctl.signal}:undefined);
   if(req!==CH_REQ)return;
   CH.bars=j.bars||[];CH.digits=j.digits||CH.digits;CH.quote=j.quote||null;
   CH.history=j.history||{pending:false,loaded:false,bars:0};
@@ -4235,7 +4244,8 @@ async function chLoad(force){
   if(!CH.symbol&&j.symbol){CH.symbol=j.symbol;$id('chSym').value=j.symbol}
   CH.err=0;chCalc();chPaintMeta();drawChart()
  }catch(e){if(req===CH_REQ)chFail(e.message)}
- finally{CH.loading=false;if(CH_PENDING){CH_PENDING=false;chLoad(true)}}}
+ finally{clearTimeout(abort);CH.loading=false;
+  if(CH_PENDING){CH_PENDING=false;chLoad(true)}}}
 function chFail(msg){
  CH.err++;
  const wrap=$id('chWrap');
@@ -4281,8 +4291,11 @@ function chXForTime(t){
 function chTimeForX(x){
  const L=CH.layout,v=CH.bars;
  if(!L||!v.length)return 0;
- const i=Math.max(0,Math.min(L.count-1,
-  Math.round((x-(L.drawW-L.count*L.bw))/L.bw)));
+ // floor, not round: a bar spans [centre-bw/2, centre+bw/2), so rounding
+  // sent the right half of every bar to the next one and drawings landed
+  // half a bar off where they were clicked
+  const i=Math.max(0,Math.min(L.count-1,
+  Math.floor((x-(L.drawW-L.count*L.bw))/L.bw)));
  return v[L.start+i].t}
 function chPriceForY(y){
  const L=CH.layout;if(!L)return 0;
@@ -4899,8 +4912,12 @@ function chInitSym(){
   if(e.key==='Enter'){e.preventDefault();pick()}})}
 chLoadDrawings();
 chInitSym();chInitTools();chInitTrade();chInit();chLoadSymbols();
-setInterval(function(){chLoad()},250);
-setInterval(function(){chLoadBook()},1500);
+/* nothing is watching a hidden tab: stop the 250 ms candle poll and the
+   1.5 s position poll, then refresh both the moment it is shown again */
+setInterval(function(){if(!document.hidden)chLoad()},250);
+setInterval(function(){if(!document.hidden)chLoadBook()},1500);
+document.addEventListener('visibilitychange',function(){
+ if(document.hidden)return;chLoad(true);chLoadBook()});
 """
 
 
