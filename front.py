@@ -1006,7 +1006,7 @@ function openSchedModal(n,edit){
  dc.appendChild(makeDial('cS'+n,'sec',parts[5],60));
  apCountdown(n);
  AP_TIMER=setInterval(function(){apCountdown(n)},1000);
- fillSymbols();
+ fillSpSymbols();
  $id('modalBg').classList.add('open')}
 /* ONE save at a time: a double-click on SAVE (or Enter-then-click) used to
    fire two POSTs back to back and create two identical schedules.  The
@@ -1447,7 +1447,7 @@ function buildGoldChips(){
    b.onclick=function(){setSym(n,v)};
    box.appendChild(b);
   });
- }}
+ }
 }
 function fillSymbols(){const spots=(((P||{}).accounts||{})['1']||{}).spreads||{};
  const keys=Object.keys(spots);
@@ -2057,24 +2057,6 @@ function render(){if(!P)return;
       .map(v=>'<button class="lchip'+(v===1?' on':'')+'" onclick="setOrd('+n+','+v+')">'
        +v+'</button>').join('');
      const oe=$id('ordn'+n);if(oe)oe.oninput=function(){markOrdChip(n)};
-     /* Gold quote quick-select chips: XAUUSD and common broker variants.
-        Populated from the live feed so only tradeable quotes show. */
-     (function(){
-      const spots=(((P||{}).accounts||{})['1']||{}).spreads||{};
-      const goldVariants=['XAUUSD','XAUUSDc','XAUUSD247','XAUUSD247T','XAUUSD.raw','XAUUSD.Z'];
-      const available=goldVariants.filter(v=>v in spots);
-      const box=$id('goldchips'+n);
-      if(box&&available.length){
-       box.innerHTML=available.map(v=>'<button class="lchip'+(v==='XAUUSD'?' on':'');
-        box.innerHTML+=v+"' onclick=\"setSym('+n+',\"'+v+'\")">'+
-        '<span class="mono">'+v+'</span></button>').join('');
-       /* also add a gold badge for the primary XAUUSD */
-       if(available.includes('XAUUSD')){
-        const prim=$id('goldchips'+n).querySelector('button:first-child');
-        if(prim)prim.className='lchip on';
-       }
-      }
-     })();
      const uni=stexUniverse(n);
      const dflt=uni.includes('XAUUSD')?'XAUUSD':(uni[0]||'-');
      const lab=$id('stexsym'+n);if(lab&&(lab.textContent==='-'||!lab.textContent))
@@ -3143,7 +3125,7 @@ async function delSchedule(id){
   if(!confirm('Delete schedule #'+id+'? This removes it for good.'))return;
   try{await post('/api/schedule/delete',{id:id,hard:true});
   toast('schedule #'+id+' deleted',true);refresh()}catch(e){toast(e.message,false)}}
-function fillSymbols(){
+function fillSpSymbols(){
   /* fetch spot symbols for the pair dropdown */
   api('/api/spots').then(j=>{const spots=j.spots||{};const keys=Object.keys(spots);
    const sel=$id('sp'+(MODAL_ACC||1));if(!sel)return;
