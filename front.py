@@ -1283,7 +1283,7 @@ PANEL_TMPL = """<!doctype html>
         HIGH IMPACT ONLY</button>
       <span class="chip">WEEK <b id="newsCount">0</b></span>
       <span class="chip">NOW <b id="newsNow">-</b></span>
-      <span class="chip">WINDOW <b>T-5s → T+5s</b></span>
+      <span class="chip">WINDOW <b>T-5s → T+21s</b></span>
       <div class="spacer"></div>
       <span class="chip" id="newsPos">-</span>
     </div>
@@ -2083,7 +2083,7 @@ refresh();setInterval(refresh,600);
    per account: either a fixed number of positions or FULL MARGIN, which
    splits the whole free margin across up to five step-aligned positions
    (plus smaller top-ups in the same batch) from exact broker margin.
-   CLOSER is always on and verifies the account is flat 5 s after the release. */
+   CLOSER is always on and verifies the account is flat 21 s after the release. */
 let NW={open:false,acc:1,idx:0,high:true,events:[],map:{},pending:{},
         quotes:{},quotesTs:0,quotesLoading:false,
         sel:{symbol:'',lot:0.01,side:'BUY',mode:'orders',positions:1},
@@ -2115,7 +2115,7 @@ function newsToggleHigh(){
 }
 function newsToggleCloser(){
   newsPaintCloser();
-  toast('CLOSER is always ON for news trades - the account is closed at T+5 s',true)
+  toast('CLOSER is always ON for news trades - the account is closed at T+21 s',true)
 }
 function newsPaintCloser(){
   const b=$id('newsCloserBtn');
@@ -2239,7 +2239,7 @@ function newsTick(){
     else if(s>0)txt=s+'s';
     else txt='released '+(-s)+'s ago';
     const line=(s>0?'releases in <b>':'release <b>')+esc(txt)+
-      '</b> · market '+esc(NW.sel.side)+' opens T-5 s · closer T+5 s';
+      '</b> · market '+esc(NW.sel.side)+' opens T-5 s · closer T+21 s';
     if(cd.dataset.line!==line){cd.innerHTML=line;cd.dataset.line=line}
   }
   if(Date.now()-(NW.plansTs||0)>5000)newsLoadPlans();
@@ -2431,7 +2431,7 @@ function newsPaintQuote(){
     '<span class="chip">SPREAD <b>'+esc(spr)+'</b></span>'+
     '<span class="chip">SIDE <b>'+esc(NW.sel.side)+'</b></span>'+
     '<span class="chip">SIZE <b>'+esc(size)+'</b></span>'+
-    '<span class="chip">CLOSER <b>T+5s</b></span>'+
+    '<span class="chip">CLOSER <b>T+21s</b></span>'+
     '<span class="mut" style="font-size:10px">'+esc(NW.qsrc||'')+'</span>';
   newsPaintTradeBtn()
 }
@@ -2441,8 +2441,8 @@ function newsPaintTradeBtn(){
   b.textContent='TRADE '+NW.sel.side+' '+
     (fm?newsAutoLabel():('x'+Number(NW.sel.positions||1)));
   b.classList.toggle('fm',fm);
-  b.title=fm?'FULL MARGIN: splits the whole free margin across up to 5 large step-aligned positions plus smaller top-ups in the same batch, mandatory close at T+5 s'
-    :'fixed position count: opens at T-5 s, mandatory close at T+5 s'
+  b.title=fm?'FULL MARGIN: splits the whole free margin across up to 5 large step-aligned positions plus smaller top-ups in the same batch, mandatory close at T+21 s'
+    :'fixed position count: opens at T-5 s, mandatory close at T+21 s'
 }
 async function newsTrade(){
   const e=newsEvent();
@@ -2486,7 +2486,7 @@ function newsPaintPlans(){
   if(!rows.length){
     box.innerHTML='<span class="mut" style="font-size:10px">no news trade '+
       'armed - TRADE opens the selected release at T-5 s and closes at '+
-      'T+5 s</span>';
+      'T+21 s</span>';
     return
   }
   box.innerHTML=rows.map(function(p){
@@ -2502,7 +2502,7 @@ function newsPaintPlans(){
       '<span class="side '+esc(side)+'">'+esc(side)+'</span>'+
       '<span class="mut">'+esc(size)+'</span>'+
       '<span class="mut">'+esc(t.toLocaleTimeString('en-GB'))+'</span>'+
-      '<span class="chip">CLOSER T+5s</span>'+
+      '<span class="chip">CLOSER T+21s</span>'+
       '<span class="mut" style="flex:1;min-width:110px;overflow:hidden;'+
       'text-overflow:ellipsis;white-space:nowrap">'+esc(ev.title||'')+'</span>'+
       (canCancel?'<button class="xbtn" data-plan="'+esc(p.id)+'">CANCEL</button>':'')+

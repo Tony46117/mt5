@@ -22,8 +22,8 @@ broker partly refused) is spent on SMALLER positions in the same second:
 they are folded into the same concurrent batch, so a fully-utilised
 margin costs no extra round trip and no serial open-until-rejected
 probing.  One batch of at most `MARKET_BATCH` OPEN commands is sent, so
-execution and the mandatory T+5 s close both stay well inside the
-ten-second news window.
+execution and the mandatory T+21 s close both stay well inside the
+twenty-six-second news window.
 
 Nothing here waits for the whole basket.  A short fill is a success path:
 whatever the broker took is kept and reported, and an order whose ack was

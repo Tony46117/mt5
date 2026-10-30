@@ -247,11 +247,11 @@ def _system() -> dict:
 
 
 # ---------------- full-margin module (fast news-window execution) ----------------
-# Same execution window as the StopExe news scheduler (T-5 s -> open, T+5 s
-# -> close = 10 s wide), but the entry is an immediate MARKET order on the
+# Same execution window as the StopExe news scheduler (T-5 s -> open, T+21 s
+# -> close = 26 s wide), but the entry is an immediate MARKET order on the
 # chosen side instead of a buy-stop + sell-stop straddle.  Closer is always
 # armed for these plans (every scheduled news trade, margin or StopExe,
-# gets a T+5 s flat), and the margin plans additionally keep a real backstop
+# gets a T+21 s flat), and the margin plans additionally keep a real backstop
 # closer task alive) so a mis-fire, a stuck terminal, or a missed release
 # still gets closed.
 
@@ -282,7 +282,7 @@ def api_fullmargin_plans():
 @rate_limit(max_requests=30, window=60)
 def api_fullmargin_plan():
     """Arm a full-margin news plan: market entry on the chosen side 5 s
-    before the release (fast real-time order), then flat 10 s later.
+    before the release (fast real-time order), then flat 26 s later.
     Closer is always ON for these plans."""
     d = request.get_json(silent=True) or {}
     try:
@@ -361,7 +361,7 @@ def api_fullmargin_plan():
     return _ok({"plan": plan,
                 "detail": f"full-margin plan #{plan['id']} armed for {plan['symbol']} "
                           f"{plan['side']} {size} at "
-                          f"{at:%H:%M:%S} UTC (T-5 s, market) - closer ON at T+5 s"})
+                          f"{at:%H:%M:%S} UTC (T-5 s, market) - closer ON at T+21 s"})
 
 
 @app.post("/api/fullmargin/cancel")
@@ -947,7 +947,7 @@ def api_news_margin():
 @app.post("/api/news/plan")
 @rate_limit(max_requests=30, window=60)
 def api_news_plan():
-    """Arm an event: market BUY or SELL at T-5 s, mandatory flat at T+5 s."""
+    """Arm an event: market BUY or SELL at T-5 s, mandatory flat at T+21 s."""
     d = request.get_json(silent=True) or {}
     try:
         account = int(d.get("account", 0))
@@ -1021,7 +1021,7 @@ def api_news_plan():
     return _ok({"plan": plan,
                 "detail": f"news plan #{plan['id']} armed for {plan['symbol']} "
                           f"{plan['side']} {size} at {at:%H:%M:%S} UTC "
-                          f"(T-5 s) - closer ON at T+5 s"})
+                          f"(T-5 s) - closer ON at T+21 s"})
 
 
 @app.post("/api/news/cancel")

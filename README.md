@@ -402,9 +402,9 @@ paths and file ownership stay consistent.
   takes less than the plan, one more wave of smaller lots follows, sized
   from what the broker actually took and bounded by the news deadline.
   The **CLOSER**
-  is always ON: every position on that account is closed 5 s after the
+  is always ON: every position on that account is closed 21 s after the
   release and the close is verified against the position book, retrying
-  until the account is flat (a T-5 s -> T+5 s window, with the closer
+  until the account is flat (a T-5 s -> T+21 s window, with the closer
   allowed to keep retrying for a few seconds if a fill lands late).
   Plans survive a restart (`news_plans.json`) and are re-armed on boot
   without firing twice. **DECLINE** closes the panel.

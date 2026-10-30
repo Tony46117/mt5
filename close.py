@@ -18,8 +18,9 @@ log = setup_logging(__name__)
 # Fast close: fire CLOSEALL and return on the EA's ack without waiting for
 # the book to report empty.  _close_one polls the position + pending book
 # for up to MT5_CLOSE_VERIFY_TIMEOUT (15 s) because the red CLOSE bar must
-# PROVE the book is flat; the news closer cannot wait that long - it has to
-# have the positions gone 5 s after the release - so it uses this path.
+# PROVE the book is flat; the news closer fires on its own fixed deadline
+# (T+21 s) and runs a fast verify/retry loop there (news._close), so it uses
+# this path instead.
 NEWS_CLOSE_TIMEOUT_S = 3.0
 
 def close_account(acc_num: int, results: dict) -> None:
@@ -55,7 +56,7 @@ def close_all_fast(pair: str | None = None,
 
     Same result shape as close_all_accounts_results, but no per-terminal
     verify loop (see close_account_fast) - built for the news closer, which
-    must have the book gone 5 s after a release.
+    must have the book gone on its T+21 s deadline and verifies right after.
     """
     known = read_accounts()
     wanted = [n for n in (1, 2) if accounts is None or n in accounts]

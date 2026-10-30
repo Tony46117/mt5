@@ -133,6 +133,23 @@ def check_page_scripts(base: str) -> None:
           f"pages parse (node --check)")
 
 
+def news_timing() -> None:
+    """The news bracket the desk trades: open T-5 s, mandatory flat T+21 s.
+
+    Pinned here because the window shows up in the panel wording, the plan
+    arithmetic (open_ms/close_ms) and the closer's own timer: moving the
+    constant is the only sanctioned way to change it.
+    """
+    import news
+
+    assert news.OPEN_LEAD_S == 5.0, (
+        f"OPEN_LEAD_S is {news.OPEN_LEAD_S}, expected 5")
+    assert news.CLOSE_LAG_S == 21.0, (
+        f"CLOSE_LAG_S is {news.CLOSE_LAG_S}, expected 21")
+    assert news.CLOSE_RETRY_S > 0, (
+        "CLOSE_RETRY_S must stay positive - the closer retries after T+21 s")
+
+
 def stopexe_defaults() -> None:
     """The bracket the panel shows must be the bracket EXECUTE places."""
     import inspect
@@ -901,6 +918,14 @@ def main() -> int:
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"stopexe defaults: {exc}")
             print(f"FAIL stopexe   <- {exc}", file=sys.stderr)
+
+        try:
+            news_timing()
+            print("OK   news      <- opens T-5 s, mandatory close T+21 s, "
+                  "closer verifies and retries")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"news timing: {exc}")
+            print(f"FAIL news      <- {exc}", file=sys.stderr)
 
         try:
             stopsl_defaults()

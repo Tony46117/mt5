@@ -43,10 +43,12 @@ import marketexe
 
 log = setup_logging(__name__)
 
-# Open 5 s before the release, close 5 s after it -> a 10 s execution gap.
+# Open 5 s before the release, stay in for 21 s after it -> T-5 s -> T+21 s
+# (a 26 s hold).  The closer is what actually ends the trade, so this one
+# constant moves both the plan's close_ms and the closer's own timer.
 OPEN_LEAD_S = 5.0
-CLOSE_LAG_S = 5.0
-# The closer keeps retrying for this long past T+5 s: a late fill or a
+CLOSE_LAG_S = 21.0
+# The closer keeps retrying for this long past T+21 s: a late fill or a
 # transient broker refusal must never leave a news position standing.
 CLOSE_RETRY_S = 5.0
 WEEK_S = 7 * 86400
@@ -544,6 +546,15 @@ def _load() -> None:
                                  "schedule it again as a market trade")
             row["closer"] = True
             row.setdefault("positions", row.get("orders", 1))
+            # The T-5 / T+21 window is policy, not per-plan data.  A plan
+            # saved under an older window used to keep its stale close_ms and
+            # display a close time the closer would never honour.
+            try:
+                event_ms = int(row["event_ms"])
+                row["open_ms"] = event_ms - int(OPEN_LEAD_S * 1000)
+                row["close_ms"] = event_ms + int(CLOSE_LAG_S * 1000)
+            except (KeyError, TypeError, ValueError):
+                pass
             with _plans_lock:
                 _plans[pid] = row
         except Exception:
@@ -694,7 +705,7 @@ def _close(account: int) -> tuple[float, str]:
 
 def plan_event(account: int, symbol: str, lot: float, side: str,
                mode: str, positions: int, event: dict) -> dict:
-    """Arm one news event: market entry at T-5 s, mandatory flat at T+5 s.
+    """Arm one news event: market entry at T-5 s, mandatory flat at T+21 s.
 
     `event` is the calendar row the panel selected (dt_ms/dt, title,
     currency, impact); it is copied into the plan so a later feed refresh
@@ -729,7 +740,10 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
     if ms is None:
         raise ValueError("event needs a release time")
     now = _now_ms()
-    if ms <= now - int(CLOSE_LAG_S * 1000):
+    # Bound by the ENTRY window, not the close lag: with a T+21 s closer an
+    # event 15 s old would otherwise still arm, fire its entry immediately and
+    # be flat seconds later - a guaranteed loss, not a news trade.
+    if ms <= now - int(OPEN_LEAD_S * 1000):
         raise ValueError("that release is already over - slide to the next one")
     with _plans_lock:
         for other in _plans.values():
@@ -811,7 +825,7 @@ def cancel(pid: str) -> dict:
                               "placed")):
             raise ValueError(
                 f"plan {pid} already fired - nothing to cancel; the mandatory "
-                f"closer still runs at T+5 s")
+                f"closer still runs at T+21 s")
         plan["status"] = "cancelled"
     ev = _cancels.get(str(pid))
     if ev is not None:
