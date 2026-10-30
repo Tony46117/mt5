@@ -6,6 +6,21 @@ execution channel. It runs natively on Linux or in the bundled container
 on any OS (Windows/macOS included). Built and tested against HFM demo
 accounts and the 24/7 gold symbol `XAUUSD247`.
 
+**Build on any computer in two commands:**
+
+```bash
+# Option 1: Docker/Podman (any OS - just needs a container runtime)
+git clone https://github.com/Tony46117/mt5.git && cd mt5
+docker compose up --build          # or: make docker
+
+# Option 2: Linux native (Wine - lowest latency)
+bash install.sh                    # or: make setup
+bash run.sh                        # or: make run
+
+# Option 3: Just use the Makefile (lists every shortcut)
+make help                          # see all commands
+```
+
 One command starts everything; Ctrl+C stops everything.
 
 ## Quick start

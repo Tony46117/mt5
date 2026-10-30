@@ -1356,6 +1356,8 @@ function buildPanel(n){
     '<div class="symsearch"><input type="text" id="symsearch'+n+'" placeholder="type to filter - e.g. XAU, EUR..." autocomplete="off" oninput="symSearch(\\'sym'+n+'\\',\\'symhits'+n+'\\',\\'symsearch'+n+'\\')"></div>'+
     '<div class="symlist" id="symhits'+n+'"></div>'+
     '<select id="sym'+n+'"></select></div>'+
+   '<div class="fgroup" style="grid-column:span 2"><label>Gold quotes · click to select</label>'+
+    '<div class="chiprow" id="goldchips'+n+'"></div></div>'+
    '<div class="fgroup"><label>Lot</label>'+
     '<div class="lotrow"><button type="button" onclick="stepLot('+n+',-0.01)">-</button>'+
     '<input id="lot'+n+'" type="number" step="0.01" min="0.01" value="0.01">'+
@@ -1428,6 +1430,25 @@ function buildPanel(n){
   '<div class="body mut" style="font-size:11px">see the <a href="/scheduled" '+
   'style="color:var(--blue)">Scheduled Trades</a> page for the list & fired log</div>'}
 function kv(k,ref){return '<div><div class="k">'+k+'</div><div class="v sm" id="'+ref.split(':')[1]+'">-</div></div>'}
+function buildGoldChips(){
+ /* rebuild gold variant chips from live feed on each refresh */
+ const spots=(((P||{}).accounts||{})['1']||{}).spreads||{};
+ const goldVariants=['XAUUSD','XAUUSDc','XAUUSD247','XAUUSD247T','XAUUSD.raw','XAUUSD.Z'];
+ for(const n of ['1','2']){
+  const box=$id('goldchips'+n);
+  if(!box)continue;
+  const available=goldVariants.filter(v=>v in spots);
+  if(!available.length){box.innerHTML='<span class="mut" style="font-size:11px">no gold quotes live</span>';continue}
+  box.innerHTML='';
+  available.forEach(v=>{
+   const b=document.createElement('button');
+   b.className='lchip'+(v==='XAUUSD'?' on':'');
+   b.innerHTML='<span class="mono">'+v+'</span>';
+   b.onclick=function(){setSym(n,v)};
+   box.appendChild(b);
+  });
+ }}
+}
 function fillSymbols(){const spots=(((P||{}).accounts||{})['1']||{}).spreads||{};
  const keys=Object.keys(spots);
  for(const n of ['1','2']){const sel=$id('sym'+n),sp=$id('sp'+n);
@@ -1442,6 +1463,7 @@ function fillSymbols(){const spots=(((P||{}).accounts||{})['1']||{}).spreads||{}
   if(q)filterSelect('sym'+n,q)}}
 function stepLot(n,d){const el=$id('lot'+n);
  let v=Math.max(0.01,(parseFloat(el.value)||0.01)+d);el.value=v.toFixed(2);markChip(n)}
+function setSym(n,sym){$id('sym'+n).value=sym;$id('symsearch'+n).value=sym;fillSymbols()}
 function setLot(n,v){$id('lot'+n).value=v.toFixed(2);markChip(n)}
 function markChip(n){const v=(parseFloat($id('lot'+n).value)||0).toFixed(2);
  for(const c of document.querySelectorAll('#lchips'+n+' .lchip'))
@@ -2035,14 +2057,30 @@ function render(){if(!P)return;
       .map(v=>'<button class="lchip'+(v===1?' on':'')+'" onclick="setOrd('+n+','+v+')">'
        +v+'</button>').join('');
      const oe=$id('ordn'+n);if(oe)oe.oninput=function(){markOrdChip(n)};
-     /* StopExe default pair: gold first (the desk's straddle pair),
-        else the first quoted symbol - preview arms on next refresh */
+     /* Gold quote quick-select chips: XAUUSD and common broker variants.
+        Populated from the live feed so only tradeable quotes show. */
+     (function(){
+      const spots=(((P||{}).accounts||{})['1']||{}).spreads||{};
+      const goldVariants=['XAUUSD','XAUUSDc','XAUUSD247','XAUUSD247T','XAUUSD.raw','XAUUSD.Z'];
+      const available=goldVariants.filter(v=>v in spots);
+      const box=$id('goldchips'+n);
+      if(box&&available.length){
+       box.innerHTML=available.map(v=>'<button class="lchip'+(v==='XAUUSD'?' on':'');
+        box.innerHTML+=v+"' onclick=\"setSym('+n+',\"'+v+'\")">'+
+        '<span class="mono">'+v+'</span></button>').join('');
+       /* also add a gold badge for the primary XAUUSD */
+       if(available.includes('XAUUSD')){
+        const prim=$id('goldchips'+n).querySelector('button:first-child');
+        if(prim)prim.className='lchip on';
+       }
+      }
+     })();
      const uni=stexUniverse(n);
      const dflt=uni.includes('XAUUSD')?'XAUUSD':(uni[0]||'-');
      const lab=$id('stexsym'+n);if(lab&&(lab.textContent==='-'||!lab.textContent))
       lab.textContent=dflt}
     BUILT=true}
-  fillSymbols();updAcc('1');updAcc('2');allPosTable();
+  fillSymbols();buildGoldChips();updAcc('1');updAcc('2');allPosTable();
   renderSchedCount('1');renderSchedCount('2');
   const sys=P.system||{};liveLink(sys);}
 async function refresh(){
