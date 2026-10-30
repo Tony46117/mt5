@@ -1047,6 +1047,21 @@ async function saveScheduleEdit(sid,n){if(SCHED_SAVING)return;SCHED_SAVING=true;
   SCHED_SAVING=false;setSaveBusy(false);   // see saveSchedule
   setTimeout(closeModal,1200);refresh()}catch(e){SCHED_SAVING=false;setSaveBusy(false);
   f.className='feedback err';f.textContent=e.message}}
+/* Pair dropdown for the schedule modal.  It lives here in COMMON_JS, not on
+   the scheduled page: openSchedModal() calls it, and when only the scheduled
+   page defined it the PANEL's ◇ SCHEDULE button threw ReferenceError after
+   the modal HTML was built - so modalBg never got .open and the button did
+   nothing at all. */
+function fillSpSymbols(){
+  /* fetch spot symbols for the pair dropdown */
+  api('/api/spots').then(j=>{const spots=j.spots||{};const keys=Object.keys(spots);
+   const sel=$id('sp'+(MODAL_ACC||1));if(!sel)return;
+   /* rebuild from scratch: appending to the existing options duplicated
+      the whole list every time the modal was reopened */
+   const cur=sel.value;
+   sel.innerHTML=keys.map(k=>'<option'+(k==cur?' selected':'')+'>'+k+'</option>').join('');
+   if(cur&&keys.includes(cur))sel.value=cur;
+   else if(cur)sel.innerHTML='<option>'+esc(cur)+'</option>'+sel.innerHTML}).catch(()=>{})}
 """
 
 DASHBOARD_TMPL = """<!doctype html>
@@ -3124,16 +3139,6 @@ $id('modalBg').addEventListener('click',function(e){
 async function delSchedule(id){
   try{await post('/api/schedule/delete',{id:id,hard:true});
   toast('schedule #'+id+' deleted',true);refresh()}catch(e){toast(e.message,false)}}
-function fillSpSymbols(){
-  /* fetch spot symbols for the pair dropdown */
-  api('/api/spots').then(j=>{const spots=j.spots||{};const keys=Object.keys(spots);
-   const sel=$id('sp'+(MODAL_ACC||1));if(!sel)return;
-   /* rebuild from scratch: appending to the existing options duplicated
-      the whole list every time the modal was reopened */
-   const cur=sel.value;
-   sel.innerHTML=keys.map(k=>'<option'+(k==cur?' selected':'')+'>'+k+'</option>').join('');
-   if(cur&&keys.includes(cur))sel.value=cur;
-   else if(cur)sel.innerHTML='<option>'+esc(cur)+'</option>'+sel.innerHTML}).catch(()=>{})}
 function renderCountdowns(){
   const tds=document.querySelectorAll('#schedTbl td[data-fire]');
   if(tds.length)for(const td of tds){
