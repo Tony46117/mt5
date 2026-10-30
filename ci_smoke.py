@@ -65,6 +65,7 @@ PAGE_NEEDLES = {
     # indicators/drawings and the in-chart trade ticket are static markup
     "/charts": ["chart-tfs", "chCv", "/api/charts", "drawChart",
                 "chTrade", "ctSell", "ctBuy", "ctLot", "ctQty",
+                "ctClose", "chCloseAll", "CLOSE ALL",
                 "data-ind=\"ema9\"", "data-tool=\"trend\"", "chClearDraw",
                 "EMA 9", "fib"],
 }

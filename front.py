@@ -709,6 +709,8 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   border-radius:2px}
 .ct-btn.sell{background:linear-gradient(160deg,#b91c1c,#7f1d1d)}
 .ct-btn.buy{background:linear-gradient(160deg,#1d4ed8,#1e3a8a)}
+.ct-btn.close{background:linear-gradient(160deg,#b45309,#78350f)}
+.ct-btn.wide{grid-column:1/-1}
 .ct-btn:hover{filter:brightness(1.18)}
 .ct-btn.off{opacity:.4;cursor:not-allowed;filter:none}
 .ct-btn b{font-weight:700;font-size:9px;color:#dbeafe}
@@ -4014,6 +4016,9 @@ CHARTS_TMPL = """<!doctype html>
               <div class="ct-btns">
                 <button class="ct-btn sell" id="ctSell"><span>SELL</span><b id="ctSellPx">-</b></button>
                 <button class="ct-btn buy" id="ctBuy"><span>BUY</span><b id="ctBuyPx">-</b></button>
+                <button class="ct-btn close wide" id="ctClose"
+                  title="close every open position on the selected account">CLOSE ALL
+                  <b id="ctCloseN">0</b></button>
               </div>
               <div class="ct-fb" id="ctFb">market execution</div>
             </div>
@@ -4049,11 +4054,12 @@ const CH={symbol:'',tf:15,label:'15s',bars:[],digits:5,quote:null,
   vol:true,rsi:false,macd:false,signals:true,positions:true},
  tool:'cross',drawings:{},pending:null,preview:null,measure:null,
  acc:1,lot:0.01,qty:1,book:null,busy:false,calc:null,layout:null,
+ sig:'',legendHTML:'',
  fb:{text:'',kind:'',ts:0}};
 const TV={bg:'#131722',grid:'#1e222d',text:'#b2b5be',dim:'#787b86',
  up:'#26a69a',down:'#ef5350',cross:'#758696',last:'#2962ff',
  border:'#2a2e39',label:'#d1d4dc',draw:'#f0b90b'};
-let CH_PENDING=false,CH_REQ=0,CH_DRAG=null;
+let CH_PENDING=false,CH_REQ=0,CH_DRAG=null,CH_CLOSING=false,CH_RAF=0;
 function chNum(v){const d=Math.max(0,Math.min(8,+CH.digits||5));
  return Number(v).toLocaleString('en-US',{minimumFractionDigits:d,
   maximumFractionDigits:d})}
@@ -4242,7 +4248,15 @@ async function chLoad(force){
   CH.history=j.history||{pending:false,loaded:false,bars:0};
   if((j.tfs||[]).length&&!CH.tfs.length){CH.tfs=j.tfs;chPaintTfs()}
   if(!CH.symbol&&j.symbol){CH.symbol=j.symbol;$id('chSym').value=j.symbol}
-  CH.err=0;chCalc();chPaintMeta();drawChart()
+  CH.err=0;chCalc();chPaintMeta();
+  /* Repaint only when the candles actually changed.  The 250 ms poll hits
+     an unchanged payload most of the time, and repainting an identical
+     chart four times a second is pure flicker and wasted canvas work.  A
+     live bar still changes on every tick, so new data paints immediately. */
+  const last=CH.bars.length?CH.bars[CH.bars.length-1]:null;
+  const sig=CH.symbol+'|'+CH.tf+'|'+CH.bars.length+'|'+
+   (last?last.t+'|'+last.c+'|'+last.h+'|'+last.l:'');
+  if(sig!==CH.sig||!CH.layout){CH.sig=sig;drawChart()}
  }catch(e){if(req===CH_REQ)chFail(e.message)}
  finally{clearTimeout(abort);CH.loading=false;
   if(CH_PENDING){CH_PENDING=false;chLoad(true)}}}
@@ -4666,8 +4680,8 @@ function drawChart(){
   ctx.fillStyle=TV.label;
   ctx.fillText(lbl,Math.max(lw/2,Math.min(plotW-lw/2,hx)),H-9)}
  const hb=CH.hoverIdx>=0?CH.bars[CH.hoverIdx]:bars[bars.length-1];
- $id('chLegend').innerHTML=chLegendHTML(hb,
-  CH.hoverIdx>=0?CH.hoverIdx:bars.length-1)}
+ const html=chLegendHTML(hb,CH.hoverIdx>=0?CH.hoverIdx:bars.length-1);
+ if(html!==CH.legendHTML){CH.legendHTML=html;$id('chLegend').innerHTML=html}}
 function chQuote(){
  if(CH.quote&&(CH.quote.bid!=null||CH.quote.ask!=null))return CH.quote;
  const spots=(CH.book&&CH.book.spots)||{};
@@ -4712,7 +4726,13 @@ function chPaintTrade(){
  const off=!has||CH.busy;
  for(const id of ['ctSell','ctBuy']){
   const b=$id(id);if(!b)continue;
-  b.disabled=off;b.classList.toggle('off',off)}}
+  b.disabled=off;b.classList.toggle('off',off)}
+ const cbtn=$id('ctClose');
+ if(cbtn){
+  const n=chAccPositions().length;
+  const cn=$id('ctCloseN');if(cn)cn.textContent=String(n);
+  cbtn.disabled=!n||CH_CLOSING;
+  cbtn.classList.toggle('off',cbtn.disabled)}}
 function chSetAcc(n){
  CH.acc=+n===2?2:1;
  chPaintTrade();chLoadBook();drawChart()}
@@ -4744,6 +4764,29 @@ async function chTrade(side){
   chFb('REJECTED: '+e.message,'err');
   toast('order rejected: '+e.message,false)}
  finally{CH.busy=false;chPaintTrade()}}
+function chAccPositions(){
+ const a=((CH.book&&CH.book.accounts)||{})[String(CH.acc)]||{};
+ return a.positions||[]}
+/* Close every position on the account selected in this ticket.  Same route
+   the panel's red bar uses, so the server-side verify/retry applies here
+   too; the confirm names the account and the count because it is the one
+   button in the chart that can wipe a whole book. */
+async function chCloseAll(){
+ if(CH_CLOSING)return;
+ const ps=chAccPositions();
+ if(!ps.length){chFb('nothing open on A'+CH.acc,'err');return}
+ if(!confirm('Close all '+ps.length+' position(s) on account '+CH.acc+'?'))return;
+ CH_CLOSING=true;
+ chFb('closing '+ps.length+' position(s) on A'+CH.acc+'...','');
+ try{
+  const j=await post('/api/close',{account:CH.acc,symbol:'ALL'});
+  chFb('closing '+ps.length+' - '+(j.detail||'sent'),'ok');
+  toast('closing '+ps.length+' position(s) on A'+CH.acc,true);
+  chLoadBook();chLoad(true)
+ }catch(e){
+  chFb('CLOSE FAILED: '+e.message,'err');
+  toast('close failed: '+e.message,false)
+ }finally{CH_CLOSING=false;chPaintTrade()}}
 async function chLoadBook(){
  try{const j=await api('/api/panel');CH.book=j;chPaintTrade();drawChart()}
  catch(e){}}
@@ -4816,6 +4859,8 @@ function chInitTrade(){
  const sell=$id('ctSell'),buy=$id('ctBuy');
  if(sell)sell.onclick=function(){chTrade('SELL')};
  if(buy)buy.onclick=function(){chTrade('BUY')};
+ const closeAll=$id('ctClose');
+ if(closeAll)closeAll.onclick=function(){chCloseAll()};
  const min=$id('ctMin');
  if(min)min.onclick=function(){
   const tw=$id('chTrade');if(!tw)return;
@@ -4826,6 +4871,12 @@ function chInitTrade(){
   for(const ev of ['pointerdown','pointerup','pointermove','wheel','dblclick'])
    tw.addEventListener(ev,function(e){e.stopPropagation()},{passive:false})}
  chPaintTrade()}
+/* One repaint per animation frame at most.  Pointermove fires faster than
+   the screen refreshes, and every event used to run a full redraw, so a
+   drag queued far more canvas work than the display could ever show. */
+function chDrawSoon(){
+ if(CH_RAF)return;
+ CH_RAF=requestAnimationFrame(function(){CH_RAF=0;drawChart()})}
 function chInit(){
  const cv=$id('chCv'),wrap=$id('chWrap');
  if(!cv||!wrap)return;
@@ -4833,7 +4884,7 @@ function chInit(){
   e.preventDefault();
   CH.zoom=Math.max(3,Math.min(42,CH.zoom*(e.deltaY>0?0.86:1.16)));
   CH.follow=CH.offset===0;
-  drawChart()},{passive:false});
+  chDrawSoon()},{passive:false});
  wrap.addEventListener('pointerdown',function(e){
   const pt=chPoint(e);
   CH.hover={x:pt.x,y:pt.y};
@@ -4856,15 +4907,15 @@ function chInit(){
   const pt=chPoint(e);
   CH.hover={x:pt.x,y:pt.y};
   if(CH_DRAG&&CH_DRAG.mode==='draw'){
-   CH.preview={t:pt.t,p:pt.p};drawChart();return}
+   CH.preview={t:pt.t,p:pt.p};chDrawSoon();return}
   if(CH_DRAG&&CH_DRAG.mode==='measure'){
    CH.measure={t1:CH_DRAG.t1,p1:CH_DRAG.p1,t2:pt.t,p2:pt.p};
-   drawChart();return}
+   chDrawSoon();return}
   if(CH_DRAG&&CH_DRAG.mode==='pan'){
    const shift=Math.round((e.clientX-CH_DRAG.x)/Math.max(2,CH.zoom));
    CH.offset=Math.max(0,CH_DRAG.off+shift);
-   CH.follow=CH.offset===0;drawChart();return}
-  drawChart()});
+   CH.follow=CH.offset===0;chDrawSoon();return}
+  chDrawSoon()});
  const end=function(){
   if(CH_DRAG&&CH_DRAG.mode==='draw'&&CH.pending&&CH.preview){
    const p=CH.preview;
@@ -4892,7 +4943,7 @@ function chInit(){
   drawChart()});
  wrap.addEventListener('dblclick',function(){
   CH.zoom=9;CH.offset=0;CH.follow=true;CH.measure=null;drawChart()});
- window.addEventListener('resize',function(){drawChart()});
+ window.addEventListener('resize',function(){chDrawSoon()});
  document.addEventListener('fullscreenchange',function(){setTimeout(drawChart,80)})}
 function chInitSym(){
  const inp=$id('chSym');if(!inp)return;

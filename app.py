@@ -1709,6 +1709,32 @@ def api_stopexe():
     return _ok(res)
 
 
+def _close_verify_worker(account: int, pair: str) -> None:
+    """Prove a flighted close really emptied the book, then re-issue the rest.
+
+    The route answers on the EA's ack because that is what keeps the CLOSE
+    button instant (the EA fans every close out async).  What it never did
+    was check the fills actually landed: a partial fill or one rejected leg
+    left positions standing, with no retry and no record, until someone
+    spotted it in the book.  This runs after the response.
+    """
+    from executor import _book_empty, _close_one
+    try:
+        if _book_empty(account, pair, timeout=3.0):
+            log.info(f"close verify acc{account} {pair}: book empty - done")
+            return
+        log.warning(f"close verify acc{account} {pair}: positions still open "
+                    f"after the ack - re-issuing CLOSEALL")
+        ok, detail = _close_one(account, pair)
+        if ok:
+            log.info(f"close verify acc{account} {pair}: cleared on retry - "
+                     f"{detail}")
+        else:
+            log.error(f"close verify acc{account} {pair}: STILL OPEN - {detail}")
+    except Exception as exc:                       # noqa: BLE001 - logged
+        log.error(f"close verify acc{account} {pair} failed: {exc}")
+
+
 @app.post("/api/close")
 @rate_limit(max_requests=300, window=60)
 def api_close():
@@ -1730,6 +1756,14 @@ def api_close():
             ok, detail = cmd.close_all(None if symbol in ("", "ALL") else symbol,
                                        timeout=8.0)
         close_ms = (time.perf_counter() - t0) * 1000.0
+        if not ticket and ok:
+            # answer now (the EA already flighted the closes), then verify the
+            # book off the request path and retry anything left standing
+            threading.Thread(target=_close_verify_worker,
+                             args=(account, "ALL" if symbol in ("", "ALL")
+                                   else symbol),
+                             daemon=True,
+                             name=f"close-verify-{account}").start()
         if ticket:
             threading.Thread(target=db.log_fired,
                              args=(0, account, symbol or "-", "-", 0.0,
