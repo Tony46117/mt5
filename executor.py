@@ -162,14 +162,26 @@ def _ensure_files_dir(files_dir) -> None:
     with _MKDIR_LOCK:
         _MKDIR_DONE.add(key)
 
+# Read-only EA requests can wait for a response without blocking trades.  Keep
+# them serialized with each other (HIST uses a shared hist.csv), and keep all
+# other commands serialized to preserve order and avoid overlapping trades.
+_READ_ONLY_COMMANDS = frozenset({"PING", "PROBE", "HIST", "MARGIN"})
+
 class SendCommand:
 
-    __slots__ = ('inst', 'lock', 'timeout')
+    __slots__ = ('inst', 'lock', 'read_lock', 'timeout')
 
     def __init__(self, inst: int, timeout: float = 3.0):
         self.inst = inst
         self.timeout = timeout
         self.lock = threading.Lock()
+        self.read_lock = threading.Lock()
+
+    def _command_lock(self, commands):
+        if all(parts and str(parts[0]).upper() in _READ_ONLY_COMMANDS
+               for parts in commands):
+            return self.read_lock
+        return self.lock
 
     def _get_paths(self):
         files_dir = _current_exec_dir(self.inst)
@@ -301,7 +313,7 @@ class SendCommand:
 
     def send(self, *parts: str, timeout: float | None = None) -> tuple[bool, str]:
         to = self.timeout if timeout is None else timeout
-        with self.lock:
+        with self._command_lock((parts,)):
             files_dir, out_path, ptr_file = self._get_paths()
             try:
                 _ensure_files_dir(files_dir)
@@ -328,7 +340,7 @@ class SendCommand:
         if not commands:
             return results
         to = self.timeout if timeout is None else timeout
-        with self.lock:
+        with self._command_lock(commands):
             files_dir, out_path, ptr_file = self._get_paths()
             try:
                 _ensure_files_dir(files_dir)
