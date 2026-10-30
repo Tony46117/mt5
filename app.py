@@ -1195,8 +1195,9 @@ def api_chart_symbols():
         symbols = ms_mod.available_symbols()
     except Exception as exc:
         return _fail(f"chart symbols unavailable: {exc}", code=503)
-    return _ok({"symbols": symbols,
-                "default": symbols[0] if symbols else ""})
+    # Default chart symbol: XAUUSD when available, else first symbol
+    default = "XAUUSD" if "XAUUSD" in symbols else (symbols[0] if symbols else "")
+    return _ok({"symbols": symbols, "default": default})
 
 @app.get("/api/charts")
 @rate_limit(max_requests=900, window=60)

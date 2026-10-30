@@ -1434,7 +1434,9 @@ function fillSymbols(){const spots=(((P||{}).accounts||{})['1']||{}).spreads||{}
   for(const el of [sel,sp]){if(!el)continue;const cur=el.value;
    el.innerHTML=(cur&&!keys.includes(cur)?'<option>'+esc(cur)+'</option>':'')+
     keys.map(k=>'<option'+(k==cur?' selected':'')+'>'+k+'</option>').join('');
-   if(cur)el.value=cur}
+   /* Default to XAUUSD when no selection exists and it's available */
+   if(!cur && keys.includes('XAUUSD'))el.value='XAUUSD';
+   else if(cur)el.value=cur}
   /* keep an active manual-execution search applied across feed refreshes */
   const q=($id('symsearch'+n)||{}).value;
   if(q)filterSelect('sym'+n,q)}}
@@ -3925,7 +3927,7 @@ CHARTS_TMPL = """<!doctype html>
         <div class="chart-bar">
           <div class="chart-sym">
             <input id="chSym" list="chSyms" autocomplete="off" spellcheck="false"
-              placeholder="symbol - e.g. XAUUSD"></div>
+              placeholder="symbol - XAUUSD default · e.g. XAUUSD, EURUSD, GBPUSD"></div>
           <datalist id="chSyms"></datalist>
           <div class="chart-tfs" id="chTfs"></div>
           <div class="spacer" style="flex:1"></div>

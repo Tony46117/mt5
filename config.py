@@ -64,7 +64,7 @@ MAX_EQUITY_SAMPLES = int(os.getenv("MT5_MAX_EQUITY_SAMPLES", "4320"))
 
 MS_CANDLE_SECONDS = int(os.getenv("MT5_MS_CANDLE", "15"))
 MS_MAX_BARS = int(os.getenv("MT5_MS_BARS", "200"))
-DEFAULT_SYMBOL = os.getenv("MT5_DEFAULT_SYMBOL", "EURUSD")
+DEFAULT_SYMBOL = os.getenv("MT5_DEFAULT_SYMBOL", "XAUUSD")
 MS_WINDOW = int(os.getenv("MT5_MS_WINDOW", "30"))
 SYMBOL_SUFFIX_1 = os.getenv("MT5_SYMBOL_SUFFIX_1", "").strip()
 SYMBOL_SUFFIX_2 = os.getenv("MT5_SYMBOL_SUFFIX_2", "").strip()
