@@ -13,7 +13,7 @@ import time
 from functools import wraps
 from typing import Callable
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 
 from config import CONFIG, setup_logging, validate_config
 
@@ -25,6 +25,8 @@ from spot import (read_spots, feed_age, term_running, read_header,
 from executor import start_scheduler, sender_for
 from monitor import read_positions, account_info
 import stopexe as stopexe_mod
+import stopsl
+import ms as ms_mod
 import marketexe
 import metrics
 import broker_prober
@@ -102,15 +104,37 @@ def page_scheduled():
 def page_factory():
     return front.render_factory()
 
+@app.get("/accounts")
+def page_accounts():
+    return front.render_accounts()
+
+@app.get("/charts")
+def page_charts():
+    return front.render_charts()
+
 @app.get("/api/factory/map")
 @rate_limit(max_requests=60, window=60)
 def api_factory_map():
+    global _factory_map_gzip
     try:
         payload = _factory_map_payload()
     except Exception as exc:
         log.error(f"factory map unavailable: {exc}")
         return _fail(f"factory map unavailable: {exc}", code=503)
-    resp = jsonify(payload)
+    accepts_gzip = "gzip" in str(
+        request.headers.get("Accept-Encoding") or "").lower()
+    if accepts_gzip:
+        if _factory_map_gzip is None:
+            import gzip
+            import json as _json
+            _factory_map_gzip = gzip.compress(
+                _json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+                compresslevel=6, mtime=0)
+        resp = Response(_factory_map_gzip, mimetype="application/json")
+        resp.headers["Content-Encoding"] = "gzip"
+    else:
+        resp = jsonify(payload)
+    resp.headers["Vary"] = "Accept-Encoding"
     resp.headers["Cache-Control"] = "public, max-age=3600"
     return resp
 
@@ -529,6 +553,11 @@ def _fail(msg: str, code: int = 400):
 # requestAnimationFrame, so there is no per-frame server round-trip - that
 # is the low-latency path.  Only the slowly-changing news feed is polled.
 _factory_map_cache: dict | None = None
+# The 5.3x payload is ~1.4 MB of JSON but gzips 10x (coordinate arrays are
+# very regular), which is the difference between a globe that appears in
+# ~0.8 s and one that takes ~8 s on a phone-grade link.  Compressed once
+# with the payload and cached with it.
+_factory_map_gzip: bytes | None = None
 _factory_map_lock = threading.Lock()
 _factory_state_lock = threading.Lock()
 _factory_news: dict = {"events": [], "source": "loading", "ts": 0.0,
@@ -1158,6 +1187,85 @@ def api_spots():
                     "spots": {k: {"bid": b, "ask": a, "ts": t}
                               for k, (b, a, t) in spots.items()}})
 
+@app.get("/api/charts/symbols")
+@rate_limit(max_requests=120, window=60)
+def api_chart_symbols():
+    """Quoted symbols for the chart page's picker (one read, fresh only)."""
+    try:
+        symbols = ms_mod.available_symbols()
+    except Exception as exc:
+        return _fail(f"chart symbols unavailable: {exc}", code=503)
+    return _ok({"symbols": symbols,
+                "default": symbols[0] if symbols else ""})
+
+@app.get("/api/charts")
+@rate_limit(max_requests=900, window=60)
+def api_charts():
+    """Candles for the web chart - the same bars ms.py draws in a terminal.
+
+    One process-wide ChartStore folds the live spot feed into 15 s bars for
+    every requested symbol; every timeframe is a resample of that state, so
+    switching pair/TF never waits on a round trip.  Older bars come from the
+    terminal's own history (ms.py's on-disk HIST cache) and are merged under
+    the live window, so 1h/1d open with full context and only the newest bar
+    keeps ticking.
+    """
+    raw_tf = str(request.args.get("tf") or "15").strip().lower()
+    labels = {label: sec for label, sec in ms_mod.TFS}
+    try:
+        tf = int(labels.get(raw_tf, raw_tf))
+    except (TypeError, ValueError):
+        return _fail("bad timeframe")
+    if tf not in labels.values():
+        return _fail("timeframe must be one of " + ", ".join(labels))
+    try:
+        n = int(request.args.get("n", 420))
+    except (TypeError, ValueError):
+        n = 420
+    n = max(60, min(1000, n))
+    symbol = str(request.args.get("symbol") or "").strip()
+    if not symbol:
+        try:
+            symbol = (ms_mod.available_symbols() or [""])[0]
+        except Exception:
+            symbol = ""
+    if not symbol:
+        return _fail("no quoted symbol to chart", code=503)
+    try:
+        store = ms_mod.get_store()
+        store.ensure(symbol)
+        ms_mod.warm_history(symbol)
+        bars = store.bars(symbol, tf, n)
+    except Exception as exc:
+        return _fail(f"chart data unavailable: {exc}", code=503)
+    quote = None
+    digits = 5
+    try:
+        spots = read_spots()
+        row = spots.get(symbol)
+        if row is None:
+            up = symbol.upper()
+            for key, value in spots.items():
+                if str(key).upper() == up:
+                    symbol, row = key, value
+                    break
+        if row and row[0]:
+            quote = {"bid": row[0], "ask": row[1] if len(row) > 1 else "",
+                     "ts": row[2] if len(row) > 2 else ""}
+            digits = stopexe_mod.digits_for(symbol, str(row[0]))
+    except Exception:
+        pass
+    label = ms_mod.TF_LABELS.get(tf, f"{tf}s")
+    try:
+        history = ms_mod.history_state(symbol, label)
+    except Exception:
+        history = {"bars": 0, "pending": False, "loaded": False, "error": ""}
+    return _ok({"symbol": symbol, "tf": tf, "tf_label": label,
+                "tfs": [[lab, sec] for lab, sec in ms_mod.TFS],
+                "bars": bars, "digits": int(digits), "quote": quote,
+                "history": history, "server_offset": ms_mod.broker_offset(),
+                "source": "ms"})
+
 @app.get("/api/accounts")
 @rate_limit(max_requests=60, window=60)
 def api_accounts():
@@ -1542,6 +1650,71 @@ def api_close():
     except Exception as exc:
         return _fail(str(exc))
 
+@app.post("/api/stops")
+@rate_limit(max_requests=240, window=60)
+def api_stops():
+    """STOP: move the stop loss of EVERY open position of one account.
+
+    Body: {"account": 1, "symbols": {"XAUUSD": {"mode": "price",
+    "value": 4050}, "USDJPY": {"mode": "pips", "value": 10}},
+    "dry_run": false}.  One level per pair; a price level applies the same
+    absolute stop to every position of that pair, a pip level puts a BUY
+    that many pips below the live bid and a SELL that many above the live
+    ask.  With dry_run the request only resolves the plan (the panel
+    previews with it).  Real runs write one SLPOS per position in one
+    batch, so the whole account is re-stopped in a single EA drain.
+    """
+    d = request.get_json(silent=True) or {}
+    try:
+        account = int(d.get("account", 0))
+    except (TypeError, ValueError):
+        return _fail("bad account")
+    if account not in (1, 2):
+        return _fail("account must be 1 or 2")
+    raw_specs = d.get("symbols")
+    if not isinstance(raw_specs, dict) or not raw_specs:
+        return _fail("name at least one pair")
+    specs: dict[str, dict] = {}
+    for raw_sym, spec in raw_specs.items():
+        sym = str(raw_sym or "").strip()
+        if not sym:
+            continue
+        if not isinstance(spec, dict):
+            return _fail(f"bad level for {sym}")
+        mode = str(spec.get("mode") or "pips").lower()
+        if mode not in ("price", "pips"):
+            return _fail(f"bad mode for {sym} - price or pips")
+        try:
+            value = float(spec.get("value"))
+        except (TypeError, ValueError):
+            return _fail(f"no level for {sym}")
+        specs[sym] = {"mode": mode, "value": value}
+    if not specs:
+        return _fail("name at least one pair")
+    dry_run = bool(d.get("dry_run"))
+    try:
+        res = stopsl.apply_stops(account, specs, dry_run=dry_run)
+    except Exception as exc:
+        log.error(f"/api/stops error account={account}: {exc}")
+        return _fail(str(exc), code=500)
+    if not dry_run:
+        for it in res.get("plan") or []:
+            try:
+                vol = float(it.get("volume") or 0)
+            except (TypeError, ValueError):
+                vol = 0.0
+            threading.Thread(
+                target=db.log_fired,
+                args=(0, account, it.get("symbol") or "-",
+                      it.get("side") or "-", vol, "manual-stop",
+                      str(it.get("ticket") or ""), bool(it.get("ok")),
+                      str(it.get("detail") or it.get("error") or "")),
+                kwargs={"ms": res.get("wall_ms")},
+                daemon=True, name="manual-stop-log").start()
+    res["ok"] = True
+    return jsonify(res)
+
+
 @app.post("/api/close-all")
 @rate_limit(max_requests=12, window=60)
 def api_close_all():
@@ -1859,6 +2032,7 @@ def main() -> int:
         log.info("shutting down - stopping scheduler + metrics observer...")
         if _scheduler:
             _scheduler.stop_flag.set()
+        ms_mod.stop_store()
         metrics.stop_observer()
         broker_prober.stop_prober()
         news_mod.stop()

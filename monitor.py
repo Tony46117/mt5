@@ -55,6 +55,10 @@ def read_positions(inst: int) -> list[dict]:
                 "volume": parts[3], "open": parts[4], "cur": parts[5],
                 "pl": parts[6], "swap": parts[7], "magic": parts[8],
                 "time": parts[9], "comment": parts[10],
+                # EA v1.82 appends the position's SL/TP; older EAs end at
+                # the comment, so both stay optional for the panel.
+                "sl": parts[11] if len(parts) > 11 else "",
+                "tp": parts[12] if len(parts) > 12 else "",
             })
     return rows
 
@@ -164,6 +168,8 @@ class Monitor:
                     "volume": parts[3], "open": parts[4], "cur": parts[5],
                     "pl": parts[6], "swap": parts[7], "magic": parts[8],
                     "time": parts[9], "comment": parts[10],
+                    "sl": parts[11] if len(parts) > 11 else "",
+                    "tp": parts[12] if len(parts) > 12 else "",
                 })
         return head, rows, mtime, status
 

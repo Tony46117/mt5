@@ -247,6 +247,17 @@ a{color:var(--blue);text-decoration:none}
 .btn.blue{background:var(--blue3);color:var(--blue)}
 .btn.danger{color:#ffb4b4}
 .btn.mini{padding:3px 10px;font-size:10px;border-radius:7px}
+/* Orange STOP: it sits in a busy account header, so it is a solid orange
+   button (not another grey one) carrying a pulsing green marker */
+.btn.stop{display:inline-flex;align-items:center;gap:6px;
+  background:linear-gradient(160deg,#f59e0b,#b45309);color:#1a0f00;
+  box-shadow:0 0 14px rgba(245,158,11,.28)}
+.btn.stop::before{content:"";flex:0 0 auto;width:7px;height:7px;
+  border-radius:50%;background:#0b3b1e;
+  box-shadow:0 0 7px rgba(11,59,30,.9);animation:pulse 2.4s infinite}
+.btn.stop:hover{background:linear-gradient(160deg,#fbbf24,#c2610c);color:#1a0f00;
+  box-shadow:0 0 20px rgba(251,191,36,.45)}
+.btn.stop:hover::before{background:#0f5c2f}
 .tradebtns{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .tbtn{padding:13px 0;font-size:16px;font-weight:700;letter-spacing:2.5px;color:#fff;
   cursor:pointer;border:0;border-radius:0px;transition:all .15s}
@@ -407,6 +418,25 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   box-shadow:0 0 22px rgba(167,139,250,.22);
   grid-column:span 2}
 .tbtn.stex:hover{filter:brightness(1.15);box-shadow:var(--glow-strong)}
+/* ---------- STOP · per-account stop-loss section ---------- */
+.stopgrp{background:var(--panel2);padding:10px 12px;margin-top:8px}
+.stopgrp-head{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.stopgrp-head .sym{font-size:13px;font-weight:700;letter-spacing:1px;color:#fff;
+  font-family:ui-monospace,Consolas,monospace}
+.stopgrp-head .spacer{flex:1}
+.stopgrp .mono{font-family:ui-monospace,Consolas,monospace;font-size:11px}
+.stopbody{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:8px}
+.stopmode{display:flex;gap:2px;flex-wrap:wrap}
+.stopmode .lchip{padding:5px 10px}
+.stopinput{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.stopinput input{background:var(--panel);border:0;color:#fff;padding:7px 9px;
+  font-size:13px;width:104px;outline:none;
+  font-family:ui-monospace,Consolas,monospace}
+.stopinput input:focus{background:var(--panel3);box-shadow:var(--glow)}
+.stopinput .u{font-size:9px;letter-spacing:1.5px;color:var(--dim)}
+.stopnow{font-size:11.5px;line-height:1.8;margin-top:7px;color:var(--txt)}
+.stopnow .mono{font-family:ui-monospace,Consolas,monospace}
+.stopempty{padding:12px;background:var(--panel2);color:var(--dim);font-size:12px}
 /* ---------- news panel (week of events, one release at a time) ---------- */
 .news-bg{position:fixed;inset:0;z-index:120;display:flex;align-items:center;
   justify-content:center;padding:18px;background:rgba(2,4,8,.84);
@@ -595,6 +625,105 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
 .fpulse{display:inline-block;width:7px;height:7px;background:var(--blue);
   box-shadow:0 0 8px var(--blue);margin-right:6px;vertical-align:middle;
   animation:pulse 2.4s infinite}
+/* ---------- charts (TradingView-style, local canvas) ---------- */
+.chart-panel{padding:0;overflow:hidden}
+.chart-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+  padding:8px 12px;background:var(--panel2)}
+.chart-sym input{background:var(--panel);border:0;color:#fff;padding:6px 10px;
+  font-size:12px;width:190px;outline:none;
+  font-family:ui-monospace,Consolas,monospace;text-transform:uppercase}
+.chart-sym input:focus{background:var(--panel3);box-shadow:var(--glow)}
+.chart-tfs{display:flex;gap:1px;flex-wrap:wrap}
+.chart-tfs button{background:none;border:0;color:var(--dim);font-size:11px;
+  font-weight:700;letter-spacing:.6px;padding:5px 8px;cursor:pointer;
+  font-family:ui-monospace,Consolas,monospace}
+.chart-tfs button:hover{color:#fff;background:var(--panel3)}
+.chart-tfs button.on{color:#e8f0ff;background:var(--blue3)}
+.chart-wrap{position:relative;height:calc(100vh - 196px);min-height:360px;
+  background:#131722;touch-action:none;cursor:crosshair}
+.chart-wrap canvas{display:block;width:100%;height:100%}
+.chart-legend{position:absolute;top:8px;left:12px;pointer-events:none;
+  font:11px/1.65 ui-monospace,Consolas,monospace;color:#b2b5be;
+  white-space:pre;text-shadow:0 1px 2px rgba(0,0,0,.6)}
+.chart-empty{position:absolute;inset:0;display:none;align-items:center;
+  justify-content:center;color:#787b86;font-size:12px;letter-spacing:1.6px}
+.chart-wrap.empty .chart-empty{display:flex}
+.chart-foot{display:flex;flex-wrap:wrap;gap:10px;align-items:center;
+  padding:7px 12px;background:var(--panel2);font-size:10px}
+.chart-foot .spacer{flex:1}
+.chart-ico{background:var(--panel);border:0;color:var(--dim);cursor:pointer;
+  font-size:13px;line-height:1;padding:5px 7px;border-radius:3px}
+.chart-ico:hover{color:#fff;background:var(--panel3)}
+.chart-tools{display:flex;flex-wrap:wrap;gap:3px;align-items:center;
+  padding:5px 12px;background:var(--panel);border-top:1px solid #1a2230;
+  font:10px/1.2 ui-monospace,Consolas,monospace}
+.chart-tools .ct-lab{color:var(--dim);letter-spacing:1.4px;font-size:8.5px;
+  margin:0 2px 0 5px}
+.chart-tools .ct-sep{width:1px;height:15px;background:#223047;margin:0 4px}
+.ctool{background:var(--panel2);border:0;color:var(--dim);cursor:pointer;
+  font:700 9.5px/1 ui-monospace,Consolas,monospace;letter-spacing:.4px;
+  padding:5px 6px;border-radius:3px}
+.ctool:hover{color:#fff;background:var(--panel3)}
+.ctool.on{color:#e8f0ff;background:var(--blue3);box-shadow:var(--glow)}
+.chart-wrap{height:calc(100vh - 236px)}
+.chart-legend{top:8px;left:356px;right:82px;overflow:hidden}
+.chart-trade{position:absolute;z-index:6;top:8px;left:12px;width:334px;
+  background:rgba(19,23,34,.97);border:1px solid #2a2e39;
+  box-shadow:0 10px 30px rgba(0,0,0,.5);border-radius:4px;
+  font:10px/1.4 ui-monospace,Consolas,monospace;color:#d1d4dc}
+.chart-trade.min .ct-body{display:none}
+.ct-head{display:flex;align-items:center;gap:5px;padding:5px 7px;
+  background:#1e222d;border-bottom:1px solid #2a2e39}
+.ct-title{font-weight:700;letter-spacing:1.4px;color:#fff;font-size:8.5px}
+.ct-accs{display:flex;gap:2px}
+.ct-accs button{background:#2a2e39;border:0;color:var(--dim);cursor:pointer;
+  font:700 8.5px/1 ui-monospace,Consolas,monospace;padding:4px 6px;
+  border-radius:2px}
+.ct-accs button.on{background:var(--blue3);color:#e8f0ff}
+.ct-sym{font-weight:700;color:#fff;font-size:10px;letter-spacing:.4px}
+.ct-quote{color:#b2b5be;font-size:9px;margin-left:auto;white-space:nowrap}
+.ct-min{background:none;border:0;color:var(--dim);cursor:pointer;
+  font-size:13px;line-height:1;padding:0 2px}
+.ct-min:hover{color:#fff}
+.ct-body{padding:5px 7px 7px}
+.ct-row{display:flex;align-items:center;gap:3px;margin-top:4px}
+.ct-k{width:24px;color:var(--dim);font-size:8.5px;letter-spacing:1px}
+.ct-step{background:#2a2e39;border:0;color:#d1d4dc;cursor:pointer;
+  font:700 11px/1 ui-monospace,Consolas,monospace;padding:4px 5px;
+  border-radius:2px}
+.ct-step:hover{background:#363a45;color:#fff}
+.ct-row input{width:56px;background:#131722;border:1px solid #2a2e39;
+  color:#fff;padding:3px 5px;font:10px/1.2 ui-monospace,Consolas,monospace;
+  outline:none;border-radius:2px}
+.ct-row input:focus{border-color:var(--blue)}
+.ct-chips{display:flex;gap:2px;margin-left:2px;flex-wrap:wrap}
+.ct-chips button{background:#1e222d;border:1px solid #2a2e39;color:var(--dim);
+  cursor:pointer;font:700 8px/1 ui-monospace,Consolas,monospace;
+  padding:4px 4px;border-radius:2px}
+.ct-chips button.on{border-color:var(--blue);color:#e8f0ff;
+  background:var(--blue3)}
+.ct-btns{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:5px}
+.ct-btn{border:0;color:#fff;cursor:pointer;padding:6px 4px;
+  font:700 10px/1.2 ui-monospace,Consolas,monospace;
+  display:flex;justify-content:center;align-items:center;gap:6px;
+  border-radius:2px}
+.ct-btn.sell{background:linear-gradient(160deg,#b91c1c,#7f1d1d)}
+.ct-btn.buy{background:linear-gradient(160deg,#1d4ed8,#1e3a8a)}
+.ct-btn:hover{filter:brightness(1.18)}
+.ct-btn.off{opacity:.4;cursor:not-allowed;filter:none}
+.ct-btn b{font-weight:700;font-size:9px;color:#dbeafe}
+.ct-fb{margin-top:4px;font-size:8.5px;color:var(--dim);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.ct-fb.ok{color:#22c55e}
+.ct-fb.err{color:#ff8a8a}
+.chart-panel:fullscreen{display:flex;flex-direction:column;height:100vh;
+  background:var(--bg)}
+.chart-panel:fullscreen .chart-wrap{flex:1;height:auto}
+@media(max-width:900px){
+  .chart-legend{left:12px;top:auto;bottom:30px;right:80px}
+  .chart-trade{width:300px}
+  .chart-wrap{height:calc(100vh - 250px)}
+}
 """
 
 COMMON_JS = """
@@ -929,8 +1058,10 @@ DASHBOARD_TMPL = """<!doctype html>
     <div class="sb-brand"><div class="logo"></div>MT5<b>//</b>TERM</div>
     <div class="sb-sub">trading terminal</div>      <div class="sb-section">Workspace</div>
     <a class="sb-item on" href="/"><span class="ic">◈</span>Dashboard</a>
+    <a class="sb-item" href="/accounts"><span class="ic">◫</span>Accounts</a>
     <a class="sb-item" href="/panel"><span class="ic">▣</span>Trading Panel</a>
     <a class="sb-item" href="/scheduled"><span class="ic">◇</span>Scheduled Trades</a>
+    <a class="sb-item" href="/charts"><span class="ic">▤</span>Charts</a>
     <a class="sb-item" href="/factory"><span class="ic">◈</span>Factory</a>
     <div class="sb-foot">SPOTDUMP EA · v2</div>
   </aside>
@@ -1093,8 +1224,10 @@ PANEL_TMPL = """<!doctype html>
     <div class="sb-sub">trading terminal</div>
     <div class="sb-section">Workspace</div>
     <a class="sb-item" href="/"><span class="ic">◈</span>Dashboard</a>
+    <a class="sb-item" href="/accounts"><span class="ic">◫</span>Accounts</a>
     <a class="sb-item on" href="/panel"><span class="ic">▣</span>Trading Panel</a>
     <a class="sb-item" href="/scheduled"><span class="ic">◇</span>Scheduled Trades</a>
+    <a class="sb-item" href="/charts"><span class="ic">▤</span>Charts</a>
     <a class="sb-item" href="/factory"><span class="ic">◈</span>Factory</a>
     <div class="sb-foot">SPOTDUMP EA · v2</div>
   </aside>
@@ -1117,76 +1250,13 @@ PANEL_TMPL = """<!doctype html>
         <section class="panel acc" id="acc1"></section>
         <section class="panel acc" id="acc2"></section>
       </div>
-      <section class="panel" id="engineCard">
-        <div class="sect"><h4>Account Integration</h4>
+      <section class="panel" id="allPosCard">
+        <div class="sect"><h4>Open positions · both accounts</h4>
           <div class="right">
-            <span class="chip" id="engBusy">IDLE</span>
-            <button class="btn mini" onclick="engRefresh()">REFRESH</button>
+            <span class="chip">POSITIONS <b id="allPosCnt">0</b></span>
+            <span class="chip">P/L <b id="allPosPl">-</b></span>
           </div></div>
-        <div class="tblwrap" id="engSlots"><div class="empty">loading...</div></div>
-        <div class="sect"><h4>Saved accounts</h4>
-          <div class="right"><button class="btn mini blue" onclick="engToggleSave()">+ SAVE ACCOUNT</button></div></div>
-        <div class="tblwrap" id="engSaved"><div class="empty">loading...</div></div>
-        <div id="engSaveForm" style="display:none;margin-top:4px;
-          padding-top:10px">
-          <div class="frow" style="margin-top:8px">
-            <div class="fgroup" style="grid-column:span 2"><label>Account number</label>
-              <input id="engSaveLoginIn" type="text" inputmode="numeric" autocomplete="off" placeholder="e.g. 51234567"></div>
-            <div class="fgroup" style="grid-column:span 2"><label>Server</label>
-              <input id="engSaveServerIn" type="text" autocomplete="off" placeholder="FxPro-MT5 / HFM-Real"></div>
-            <div class="fgroup" style="grid-column:span 2"><label>Password</label>
-              <input id="engSavePassIn" type="password" autocomplete="new-password" placeholder="saved password"></div>
-            <div class="fgroup" style="grid-column:span 2"><label>Label (optional)</label>
-              <input id="engSaveLabelIn" type="text" autocomplete="off" placeholder="e.g. FxPro live"></div>
-          </div>
-          <div class="feedback" id="engSaveFeedback"></div>
-          <div class="frow" style="margin-top:6px">
-            <button class="btn blue" style="grid-column:span 2" onclick="engSaveSubmit()">SAVE</button>
-            <button class="btn" style="grid-column:span 2" onclick="engToggleSave(true)">CANCEL</button>
-          </div>
-          <div class="body mut" style="font-size:11px;padding-top:6px">
-            saving never touches a terminal - it just stores the info so the
-            account can be logged in later with one click (T1 / T2).</div>
-        </div>
-        <div id="engForm" style="display:none;margin-top:12px;
-          padding-top:10px">
-          <div class="sect"><h4>Log in - Terminal <span id="engFormT">1</span></h4>
-            <div class="right"><button class="btn mini" onclick="engCloseForm()">CANCEL</button></div></div>
-          <div class="frow" style="margin-top:8px">
-            <div class="fgroup" style="grid-column:span 2"><label>Saved account</label>
-              <select id="engKnownIn" onchange="engPickKnown()"><option value="">- pick a saved account -</option></select></div>
-            <div class="fgroup" style="grid-column:span 2"><label>Account number</label>
-              <input id="engLoginIn" type="text" inputmode="numeric" autocomplete="off" placeholder="e.g. 51234567"></div>
-            <div class="fgroup" style="grid-column:span 2"><label>Server</label>
-              <input id="engServerIn" type="text" autocomplete="off" placeholder="HFM-Real / MetaQuotes-Demo"></div>
-            <div class="fgroup" style="grid-column:span 4"><label>Password</label>
-              <input id="engPassIn" type="password" autocomplete="current-password" placeholder="leave blank to use a saved password"></div>
-          </div>
-          <div class="feedback" id="engFeedback"></div>
-          <div class="frow" style="margin-top:6px">
-            <button class="btn blue" style="grid-column:span 2" onclick="engSubmitLogin()">LOG IN</button>
-          </div>
-        </div>
-        <div id="engApForm" style="display:none;margin-top:12px;
-          padding-top:10px">
-          <div class="sect"><h4>Access point for <span id="engApServer">-</span></h4>
-            <div class="right"><button class="btn mini" onclick="engApClose()">CANCEL</button></div></div>
-          <div class="frow" style="margin-top:8px">
-            <div class="fgroup" style="grid-column:span 4"><label>host:port</label>
-              <input id="engApAddrIn" type="text" autocomplete="off" placeholder="e.g. mt5.cxmdirect.com:443"></div>
-          </div>
-          <div class="feedback" id="engApFeedback"></div>
-          <div class="frow" style="margin-top:6px">
-            <button class="btn blue" style="grid-column:span 2" onclick="engApSubmit()">SAVE</button>
-          </div>
-          <div class="body mut" style="font-size:11px;padding-top:6px">
-            MT5 only dials a trade server it already lists, so a server it has
-            never seen needs its host:port once - after that the terminal
-            learns it and plain name logins keep working.</div>
-        </div>
-        <div class="body mut" style="font-size:11px;padding-top:8px">
-          any account (live or demo) into either terminal - TIP: already
-          logged in inside MT5? just press ADOPT.</div>
+        <div class="tblwrap" id="allPos"><div class="empty">no open positions</div></div>
       </section>
     </div>
   </main>
@@ -1267,6 +1337,8 @@ function buildPanel(n){
   '<span class="sub" id="server'+n+'">-</span>'+
   '<span class="sub" id="broker'+n+'">-</span>'+
   '<span class="sub"><button class="btn mini danger" onclick="restartTerm('+n+')">RESTART</button></span>'+
+  '<span class="sub"><button class="btn mini stop" id="stopBtn'+n+'" onclick="openStopModal('+n+')"'+
+  ' title="move the stop loss on EVERY open position of this account - one level per pair, all at once">STOP</button></span>'+
   '<span class="spacer"></span><span class="sub mono" id="cur'+n+'"></span>'+
   (String(n)==='1'?'':'<button class="btn close-top danger" id="closeTopBtn'+n+'" onclick="closeAll('+n+',this)"'+
   ' title="close every position on account '+n+'">✕ CLOSE</button>')+'</div>'+
@@ -1429,6 +1501,182 @@ async function closeAllBoth(el){
    toast((j.detail||'close-all sent')+'  -  '+(j.wall_ms||0)+' ms wall',true);refresh()}
  catch(e){toast('CLOSE ALL: '+e.message,false)}
  finally{INFLIGHT['caall']=false;if(b)b.disabled=false}}
+/* ---------- STOP · per-account stop-loss fan-out ----------
+   The STOP button in each account header opens this section: the
+   account's open positions are grouped by pair and each pair takes its
+   own level - an EXACT PRICE in the quote's own digits (XAUUSD 4050,
+   USDJPY 156.250) or a distance in PIPS from the CURRENT price (BUY:
+   that many pips below the live bid, SELL: above the live ask).
+   APPLY sends ONE request; the server writes one SLPOS per position in
+   a single batch, so every position of the account is re-stopped in one
+   terminal drain.  A level on the wrong side of the live price is
+   refused - never flipped - and a level inside the broker's minimum
+   distance is widened to it and reported as such. */
+let STOPM={acc:1,syms:[],busy:false,timer:null,ts:0};
+function stopGroups(n){
+ const ps=(((P||{}).accounts||{})[n]||{}).positions||[];
+ const g={};
+ for(const p of ps){const s=String(p.symbol||'');
+  (g[s]=g[s]||[]).push(p)}
+ return g}
+function stopQuote(sym){const r=spotRow(sym);if(!r)return null;
+ return {bid:String(r[0]),ask:String(r[1]||r[0])}}
+function stopDigits(sym){
+ const q=stopQuote(sym);const b=q?q.bid:'';
+ return b.indexOf('.')>=0?b.split('.')[1].length:2}
+function stopBuild(n){
+ const g=stopGroups(n);
+ STOPM={acc:+n,busy:false,timer:null,ts:0,
+  syms:Object.keys(g).sort().map(sym=>{
+   const rows=g[sym];
+   const side=(x)=>rows.filter(p=>String(p.side).toUpperCase()===x).length;
+   const sls=[...new Set(rows.map(p=>String(p.sl==null?'':p.sl).trim())
+    .filter(v=>v!==''&&+v>0))];
+   return {symbol:sym,count:rows.length,buy:side('BUY'),sell:side('SELL'),
+    slNow:sls.length===1?sls[0]:(sls.length?'mixed':'-'),
+    mode:'pips',pips:10,whole:'',frac:''}})}
+ return STOPM.syms.length}
+function stopInputHTML(n,i){const s=STOPM.syms[i];if(!s)return '';
+ if(s.mode==='pips')
+  return '<div class="stopinput">'+
+   '<input type="number" id="stopPips'+n+'_'+i+'" step="0.1" min="0.1" value="'+s.pips+'" oninput="stopPipsIn('+n+','+i+',this.value)">'+
+   '<span class="u">PIPS FROM LIVE</span>'+
+   [5,10,20,50].map(v=>'<button class="lchip'+(+s.pips===v?' on':'')+'"'+
+    ' onclick="stopSetPips('+n+','+i+','+v+')">'+v+'</button>').join('')+
+   '</div>';
+ const q=stopQuote(s.symbol);
+ return '<div class="stopinput">'+
+  '<input type="number" id="stopWhole'+n+'_'+i+'" step="1" min="0" inputmode="numeric" placeholder="'+(q?esc(q.bid):'4050')+'" value="'+esc(s.whole)+'" oninput="stopWholeIn('+n+','+i+',this.value)">'+
+  '<span class="u">.</span>'+
+  '<input type="text" id="stopFrac'+n+'_'+i+'" inputmode="numeric" autocomplete="off" placeholder="digits" value="'+esc(s.frac)+'" oninput="stopFracIn('+n+','+i+',this.value)">'+
+  '<span class="u">EXACT PRICE</span></div>'}
+function stopModalHTML(n){
+ if(!STOPM.syms.length)
+  return '<div class="modal-head"><h3>STOP · account '+n+'</h3>'+
+   '<button class="closex" onclick="closeModal()">×</button></div>'+
+   '<div class="stopempty">no open positions on account '+n+' - there is nothing to stop</div>'+
+   '<div class="secthint">STOP moves the stop loss of EXISTING positions; open a trade first</div>';
+ const total=STOPM.syms.reduce((a,s)=>a+s.count,0);
+ return '<div class="modal-head"><h3>STOP · account '+n+'</h3>'+
+  '<button class="closex" onclick="closeModal()">×</button></div>'+
+  '<div class="secthint">one level per pair · written to every open position of that pair at once ('+total+' position'+(total===1?'':'s')+' on this account)</div>'+
+  STOPM.syms.map((s,i)=>{
+   const q=stopQuote(s.symbol);
+   return '<div class="stopgrp">'+
+    '<div class="stopgrp-head">'+
+     '<span class="sym">'+esc(s.symbol)+'</span>'+
+     '<span class="chip">'+s.count+' POS</span>'+
+     (s.buy?'<span class="chip">'+s.buy+' BUY</span>':'')+
+     (s.sell?'<span class="chip">'+s.sell+' SELL</span>':'')+
+     '<span class="chip">SL NOW <b>'+esc(s.slNow)+'</b></span>'+
+     '<span class="spacer"></span>'+
+     '<span class="mut mono">'+(q?'bid '+esc(q.bid)+' · ask '+esc(q.ask):'no live quote')+'</span>'+
+    '</div>'+
+    '<div class="stopbody">'+
+     '<div class="stopmode">'+
+      '<button class="lchip'+(s.mode==='pips'?' on':'')+'" id="stopMp'+n+'_'+i+'" onclick="stopMode('+n+','+i+',0)">PIPS</button>'+
+      '<button class="lchip'+(s.mode==='price'?' on':'')+'" id="stopMx'+n+'_'+i+'" onclick="stopMode('+n+','+i+',1)">EXACT PRICE</button>'+
+     '</div>'+
+     '<div id="stopInp'+n+'_'+i+'">'+stopInputHTML(n,i)+'</div>'+
+    '</div>'+
+    '<div class="stopnow" id="stopPrev'+n+'_'+i+'">…</div></div>';}).join('')+
+  '<div style="margin-top:14px;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap">'+
+   '<button class="btn order-mini" id="stopApply'+n+'" onclick="stopApply('+n+')">STOP ALL '+total+' POSITION'+(total===1?'':'S')+'</button>'+
+   '<span class="feedback" style="margin:0" id="stopFb'+n+'">nothing is sent until you press STOP ALL</span>'+
+  '</div>'}
+function openStopModal(n){
+ MODAL_ACC=+n;stopBuild(n);
+ $id('modalBody').innerHTML=stopModalHTML(n);
+ $id('modalBg').classList.add('open');
+ stopPreview(n,true)}
+function stopMode(n,i,mode){
+ const s=STOPM.syms[i];if(!s)return;
+ const want=mode?'price':'pips';
+ if(s.mode===want)return;
+ s.mode=want;
+ if(want==='price'&&String(s.whole).trim()===''){
+  const q=stopQuote(s.symbol);
+  if(q){const p=splitLevel(q.bid);s.whole=p[0];s.frac=p[1]}}
+ const mp=$id('stopMp'+n+'_'+i),mx=$id('stopMx'+n+'_'+i);
+ if(mp)mp.className='lchip'+(want==='pips'?' on':'');
+ if(mx)mx.className='lchip'+(want==='price'?' on':'');
+ const box=$id('stopInp'+n+'_'+i);if(box)box.innerHTML=stopInputHTML(n,i);
+ stopPreview(n,true)}
+function stopPipsIn(n,i,v){const s=STOPM.syms[i];if(s){s.pips=v;stopDirty(n)}}
+function stopSetPips(n,i,v){const s=STOPM.syms[i];if(!s)return;s.pips=v;
+ const el=$id('stopPips'+n+'_'+i);if(el)el.value=v;
+ for(const c of document.querySelectorAll('#stopInp'+n+'_'+i+' .lchip'))
+  c.className='lchip'+(+c.textContent===+v?' on':'');
+ stopPreview(n,true)}
+function stopWholeIn(n,i,v){const s=STOPM.syms[i];if(s){s.whole=String(v||'');stopDirty(n)}}
+function stopFracIn(n,i,v){const s=STOPM.syms[i];if(s){s.frac=String(v||'').trim();stopDirty(n)}}
+function stopDirty(n){if(STOPM.timer)clearTimeout(STOPM.timer);
+ STOPM.timer=setTimeout(function(){stopPreview(n)},400)}
+/* levels -> the {symbol:{mode,value}} map /api/stops takes; a missing or
+   non-positive entry is an error for that pair, never a silent skip */
+function stopSpecs(n){
+ const out={};
+ for(const s of STOPM.syms){
+  if(s.mode==='pips'){
+   const v=parseFloat(s.pips);
+   if(!(v>0))return {specs:out,error:'pips must be greater than 0 on '+s.symbol};
+   out[s.symbol]={mode:'pips',value:v};
+  }else{
+   const w=String(s.whole).trim(),f=String(s.frac).trim();
+   if(w==='')return {specs:out,error:'enter a stop price for '+s.symbol};
+   const v=parseFloat(w+(f!==''?'.'+f:''));
+   if(!(v>0))return {specs:out,error:'bad stop price for '+s.symbol};
+   out[s.symbol]={mode:'price',value:v}}
+ }
+ return {specs:out,error:''}}
+function stopPaintPlan(n,j){
+ const plan=j.plan||[];
+ for(let i=0;i<STOPM.syms.length;i++){
+  const s=STOPM.syms[i],el=$id('stopPrev'+n+'_'+i);if(!el)continue;
+  const up=s.symbol.toUpperCase();
+  const mine=plan.filter(p=>String(p.symbol).toUpperCase()===up);
+  if(!mine.length){el.innerHTML='<span class="mut">no open position on this pair right now</span>';continue}
+  let out='';
+  for(const side of ['BUY','SELL']){
+   const rows=mine.filter(p=>String(p.side).toUpperCase()===side&&p.ok);
+   if(!rows.length)continue;
+   const lv=rows[0].sl,dp=+rows[0].digits||2,pp=rows[0].pips;
+   out+='<span class="side '+side+'">'+side+'</span> <span class="mono">'+
+    rows.length+' × '+(lv==null?'-':fmt(lv,dp))+'</span>'+
+    (pp==null?'':' <span class="mut">('+fmt(pp,1)+' pips)</span>')+' · '}
+  const bad=mine.filter(p=>!p.ok);
+  if(bad.length)out+='<span class="down">'+bad.length+' rejected: '+
+   esc(bad[0].error||'rejected')+'</span>';
+  if(mine.some(p=>p.ok&&p.adjusted))out+=' <span class="mut">· widened to the broker minimum</span>';
+  el.innerHTML=out||'<span class="mut">-</span>'}}
+async function stopPreview(n,force){
+ const my=++STOPM.ts;
+ const st=stopSpecs(n),fb=$id('stopFb'+n);
+ if(st.error){if(fb){fb.className='feedback err';fb.textContent=st.error};return}
+ if(!Object.keys(st.specs).length)return;
+ try{const j=await post('/api/stops',{account:+n,symbols:st.specs,dry_run:true});
+  if(my!==STOPM.ts)return;                // stale reply after another edit
+  stopPaintPlan(n,j);
+  if(fb){fb.className='feedback';
+   fb.textContent='preview only · '+(j.detail||'')+' · nothing sent yet'}}
+ catch(e){if(my===STOPM.ts&&fb){fb.className='feedback err';fb.textContent=e.message}}}
+async function stopApply(n){
+ if(STOPM.busy)return;
+ const st=stopSpecs(n),fb=$id('stopFb'+n);
+ if(st.error){if(fb){fb.className='feedback err';fb.textContent=st.error};return}
+ if(!Object.keys(st.specs).length)return;
+ if(STOPM.timer){clearTimeout(STOPM.timer);STOPM.timer=null}
+ STOPM.busy=true;
+ const b=$id('stopApply'+n);if(b){b.disabled=true;asmrPop(b)}
+ if(fb){fb.className='feedback';fb.textContent='sending STOP to every open position ...'}
+ try{const j=await post('/api/stops',{account:+n,symbols:st.specs,dry_run:false});
+  stopPaintPlan(n,j);
+  if(fb){fb.className='feedback '+(j.failed?'err':'ok');
+   fb.textContent=(j.detail||'done')+' · '+(j.wall_ms||0)+' ms wall'}
+  toast('STOP account '+n+': '+(j.detail||'done'),!j.failed);refresh()}
+ catch(e){if(fb){fb.className='feedback err';fb.textContent='REJECTED: '+e.message}
+  toast('STOP: '+e.message,false)}
+ finally{STOPM.busy=false;if(b)b.disabled=false}}
 /* ---------- StopExe straddle (buy stop + sell stop around live) ----------
    Search runs on the broker feed (live quotes only): the universe is the
    account's spreads map, freshest quote wins.  Bracket math lives
@@ -1691,17 +1939,50 @@ function posTable(n){const a=(P.accounts||{})[n]||{};const ps=a.positions||[];
  if(!ps.length){$id('pos'+n).innerHTML='<div class="empty">no open positions</div>';return}
  $id('pos'+n).innerHTML='<table><tr><th>ticket</th><th>symbol</th><th>side</th>'+
   '<th class="num">vol</th><th class="num">open</th><th class="num">now</th>'+
+  '<th class="num">SL</th>'+
   '<th class="num">P/L</th><th class="num">swap</th><th>opened</th><th></th></tr>'+
   ps.map(p=>'<tr><td class="mono mut">'+esc(p.ticket)+'</td>'+
    '<td class="mono">'+esc(p.symbol)+'</td>'+
    '<td><span class="side '+esc(p.side)+'">'+esc(p.side)+'</span></td>'+
    '<td class="num">'+fmt(Math.abs(+p.volume||0),2)+'</td>'+
    '<td class="num">'+esc(p.open)+'</td><td class="num">'+esc(p.cur)+'</td>'+
+   '<td class="num mono '+(+p.sl>0?'':'mut')+'">'+(+p.sl>0?esc(p.sl):'-')+'</td>'+
    '<td class="num '+cls(+p.pl)+'">'+signed(+p.pl)+'</td>'+
    '<td class="num mut">'+signed(+p.swap)+'</td>'+
    '<td class="mut" style="font-size:11px">'+esc(String(p.time).slice(0,19))+'</td>'+
    '<td><button class="xbtn" onclick="closePos('+n+',\\''+esc(p.ticket)+'\\')">CLOSE</button></td></tr>').join('')+
   '</table>'}
+/* one book, both terminals: what used to be the Account Integration area.
+   Rows are indexed so CLOSE never has to escape a ticket into an onclick. */
+let ALLPOS=[];
+function allPosTable(){
+ const box=$id('allPos');if(!box)return;
+ const rows=[];
+ for(const n of ['1','2'])
+  for(const p of ((((P||{}).accounts||{})[n]||{}).positions||[]))rows.push([n,p]);
+ ALLPOS=rows;
+ const cnt=$id('allPosCnt'),pl=$id('allPosPl');
+ if(cnt)cnt.textContent=String(rows.length);
+ let sum=0;for(const r of rows)sum+=(+r[1].pl||0);
+ if(pl){pl.textContent=rows.length?signed(sum):'-';pl.className=cls(sum)}
+ if(!rows.length){box.innerHTML='<div class="empty">no open positions</div>';return}
+ box.innerHTML='<table><tr><th>acc</th><th>ticket</th><th>symbol</th>'+
+  '<th>side</th><th class="num">vol</th><th class="num">open</th>'+
+  '<th class="num">now</th><th class="num">SL</th><th class="num">P/L</th>'+
+  '<th>opened</th><th></th></tr>'+
+  rows.map((r,i)=>{const n=r[0],p=r[1];
+   return '<tr><td class="mono mut">'+n+'</td>'+
+    '<td class="mono mut">'+esc(p.ticket)+'</td>'+
+    '<td class="mono">'+esc(p.symbol)+'</td>'+
+    '<td><span class="side '+esc(p.side)+'">'+esc(p.side)+'</span></td>'+
+    '<td class="num">'+fmt(Math.abs(+p.volume||0),2)+'</td>'+
+    '<td class="num">'+esc(p.open)+'</td><td class="num">'+esc(p.cur)+'</td>'+
+    '<td class="num mono '+(+p.sl>0?'':'mut')+'">'+(+p.sl>0?esc(p.sl):'-')+'</td>'+
+    '<td class="num '+cls(+p.pl)+'">'+signed(+p.pl)+'</td>'+
+    '<td class="mut" style="font-size:11px">'+esc(String(p.time||'').slice(0,19))+'</td>'+
+    '<td><button class="xbtn" onclick="closePosRow('+i+')">CLOSE</button></td></tr>'}).join('')+
+  '</table>'}
+function closePosRow(i){const r=ALLPOS[i];if(r)closePos(+r[0],r[1].ticket)}
 function updAcc(n){const a=(P.accounts||{})[n]||{};
  if(!$id('live'+n))return;                     // panel not built yet
  /* login 0 = MT5's logged-out marker: show LOGOUT, never fake LIVE + 0.00 */
@@ -1759,7 +2040,7 @@ function render(){if(!P)return;
      const lab=$id('stexsym'+n);if(lab&&(lab.textContent==='-'||!lab.textContent))
       lab.textContent=dflt}
     BUILT=true}
-  fillSymbols();updAcc('1');updAcc('2');
+  fillSymbols();updAcc('1');updAcc('2');allPosTable();
   renderSchedCount('1');renderSchedCount('2');
   const sys=P.system||{};liveLink(sys);}
 async function refresh(){
@@ -2216,7 +2497,13 @@ async function newsCancel(id){
 $id('newsBg').addEventListener('click',function(e){
   if(e.target===this)closeNews()
 });
+"""
+
+# Account Integration moved to its own page (front.render_accounts); the
+# trading panel no longer carries it, so its engine UI/JS lives here.
+ENGINE_JS = """
 /* ---------------- account integration engine ---------------- */
+let ENG=null,ENGOPS=null;
 function engState(s){
  if(s.running)return '<span style="color:var(--yellow,#eab308)">● '+esc(s.running.op)+'…</span>';
  if(s.verified)return '<span style="color:#22c55e">● synced</span>';
@@ -2420,8 +2707,122 @@ engPoll();setInterval(engPoll,2000);
 engPollSaved();setInterval(engPollSaved,10000);
 """
 
+ACCOUNTS_JS = COMMON_JS + ENGINE_JS
+
 def render_panel() -> str:
     return render_template_string(PANEL_TMPL, css=CSS, js=PANEL_JS)
+
+def render_accounts() -> str:
+    return render_template_string(ACCOUNTS_TMPL, css=CSS, js=ACCOUNTS_JS)
+
+ACCOUNTS_TMPL = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MT5 TERMINAL - ACCOUNTS</title>
+<style>{{ css|safe }}</style></head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="sb-brand"><div class="logo"></div>MT5<b>//</b>TERM</div>
+    <div class="sb-sub">trading terminal</div>
+    <div class="sb-section">Workspace</div>
+    <a class="sb-item" href="/"><span class="ic">◈</span>Dashboard</a>
+    <a class="sb-item on" href="/accounts"><span class="ic">◫</span>Accounts</a>
+    <a class="sb-item" href="/panel"><span class="ic">▣</span>Trading Panel</a>
+    <a class="sb-item" href="/scheduled"><span class="ic">◇</span>Scheduled Trades</a>
+    <a class="sb-item" href="/charts"><span class="ic">▤</span>Charts</a>
+    <a class="sb-item" href="/factory"><span class="ic">◈</span>Factory</a>
+    <div class="sb-foot">SPOTDUMP EA · v2</div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">ACCOUNTS</div>
+        <div class="page-sub">account integration · saved accounts · two terminal slots</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="status-pill" id="sysPill"><span class="dot" id="sysdot"></span>
+        <span id="sysLbl"></span></div>
+      <div id="clock" class="mono"></div>
+    </header>
+    <div class="wrap">
+      <section class="panel" id="engineCard">
+        <div class="sect"><h4>Account Integration</h4>
+          <div class="right">
+            <span class="chip" id="engBusy">IDLE</span>
+            <button class="btn mini" onclick="engRefresh()">REFRESH</button>
+          </div></div>
+        <div class="tblwrap" id="engSlots"><div class="empty">loading...</div></div>
+        <div class="sect"><h4>Saved accounts</h4>
+          <div class="right"><button class="btn mini blue" onclick="engToggleSave()">+ SAVE ACCOUNT</button></div></div>
+        <div class="tblwrap" id="engSaved"><div class="empty">loading...</div></div>
+        <div id="engSaveForm" style="display:none;margin-top:4px;
+          padding-top:10px">
+          <div class="frow" style="margin-top:8px">
+            <div class="fgroup" style="grid-column:span 2"><label>Account number</label>
+              <input id="engSaveLoginIn" type="text" inputmode="numeric" autocomplete="off" placeholder="e.g. 51234567"></div>
+            <div class="fgroup" style="grid-column:span 2"><label>Server</label>
+              <input id="engSaveServerIn" type="text" autocomplete="off" placeholder="FxPro-MT5 / HFM-Real"></div>
+            <div class="fgroup" style="grid-column:span 2"><label>Password</label>
+              <input id="engSavePassIn" type="password" autocomplete="new-password" placeholder="saved password"></div>
+            <div class="fgroup" style="grid-column:span 2"><label>Label (optional)</label>
+              <input id="engSaveLabelIn" type="text" autocomplete="off" placeholder="e.g. FxPro live"></div>
+          </div>
+          <div class="feedback" id="engSaveFeedback"></div>
+          <div class="frow" style="margin-top:6px">
+            <button class="btn blue" style="grid-column:span 2" onclick="engSaveSubmit()">SAVE</button>
+            <button class="btn" style="grid-column:span 2" onclick="engToggleSave(true)">CANCEL</button>
+          </div>
+          <div class="body mut" style="font-size:11px;padding-top:6px">
+            saving never touches a terminal - it just stores the info so the
+            account can be logged in later with one click (T1 / T2).</div>
+        </div>
+        <div id="engForm" style="display:none;margin-top:12px;
+          padding-top:10px">
+          <div class="sect"><h4>Log in - Terminal <span id="engFormT">1</span></h4>
+            <div class="right"><button class="btn mini" onclick="engCloseForm()">CANCEL</button></div></div>
+          <div class="frow" style="margin-top:8px">
+            <div class="fgroup" style="grid-column:span 2"><label>Saved account</label>
+              <select id="engKnownIn" onchange="engPickKnown()"><option value="">- pick a saved account -</option></select></div>
+            <div class="fgroup" style="grid-column:span 2"><label>Account number</label>
+              <input id="engLoginIn" type="text" inputmode="numeric" autocomplete="off" placeholder="e.g. 51234567"></div>
+            <div class="fgroup" style="grid-column:span 2"><label>Server</label>
+              <input id="engServerIn" type="text" autocomplete="off" placeholder="HFM-Real / MetaQuotes-Demo"></div>
+            <div class="fgroup" style="grid-column:span 4"><label>Password</label>
+              <input id="engPassIn" type="password" autocomplete="current-password" placeholder="leave blank to use a saved password"></div>
+          </div>
+          <div class="feedback" id="engFeedback"></div>
+          <div class="frow" style="margin-top:6px">
+            <button class="btn blue" style="grid-column:span 2" onclick="engSubmitLogin()">LOG IN</button>
+          </div>
+        </div>
+        <div id="engApForm" style="display:none;margin-top:12px;
+          padding-top:10px">
+          <div class="sect"><h4>Access point for <span id="engApServer">-</span></h4>
+            <div class="right"><button class="btn mini" onclick="engApClose()">CANCEL</button></div></div>
+          <div class="frow" style="margin-top:8px">
+            <div class="fgroup" style="grid-column:span 4"><label>host:port</label>
+              <input id="engApAddrIn" type="text" autocomplete="off" placeholder="e.g. mt5.cxmdirect.com:443"></div>
+          </div>
+          <div class="feedback" id="engApFeedback"></div>
+          <div class="frow" style="margin-top:6px">
+            <button class="btn blue" style="grid-column:span 2" onclick="engApSubmit()">SAVE</button>
+          </div>
+          <div class="body mut" style="font-size:11px;padding-top:6px">
+            MT5 only dials a trade server it already lists, so a server it has
+            never seen needs its host:port once - after that the terminal
+            learns it and plain name logins keep working.</div>
+        </div>
+        <div class="body mut" style="font-size:11px;padding-top:8px">
+          any account (live or demo) into either terminal - TIP: already
+          logged in inside MT5? just press ADOPT.</div>
+      </section>
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+<script>{{ js|safe }}</script>
+</body></html>"""
 
 SCHEDULED_TMPL = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -2435,8 +2836,10 @@ SCHEDULED_TMPL = """<!doctype html>
     <div class="sb-sub">trading terminal</div>
     <div class="sb-section">Workspace</div>
     <a class="sb-item" href="/"><span class="ic">\u25c8</span>Dashboard</a>
+    <a class="sb-item" href="/accounts"><span class="ic">◫</span>Accounts</a>
     <a class="sb-item" href="/panel"><span class="ic">\u25a3</span>Trading Panel</a>
     <a class="sb-item on" href="/scheduled"><span class="ic">\u25c7</span>Scheduled Trades</a>
+    <a class="sb-item" href="/charts"><span class="ic">▤</span>Charts</a>
     <a class="sb-item" href="/factory"><span class="ic">\u25c8</span>Factory</a>
     <div class="sb-foot">SPOTDUMP EA \u00b7 v2</div>
   </aside>
@@ -2749,8 +3152,10 @@ FACTORY_TMPL = """<!doctype html>
     <div class="sb-sub">trading terminal</div>
     <div class="sb-section">Workspace</div>
     <a class="sb-item" href="/"><span class="ic">\u25c8</span>Dashboard</a>
+    <a class="sb-item" href="/accounts"><span class="ic">◫</span>Accounts</a>
     <a class="sb-item" href="/panel"><span class="ic">\u25a3</span>Trading Panel</a>
     <a class="sb-item" href="/scheduled"><span class="ic">\u25c7</span>Scheduled Trades</a>
+    <a class="sb-item" href="/charts"><span class="ic">▤</span>Charts</a>
     <a class="sb-item on" href="/factory"><span class="ic">\u25c8</span>Factory</a>
     <div class="sb-foot">SPOTDUMP EA \u00b7 v2</div>
   </aside>
@@ -3462,10 +3867,20 @@ function fastTick(){
  recomputeAlerts();renderNext();renderAlerts();
  if(Math.floor(Date.now()/1000)%2===0)renderLog()}
 
-loadMap();
+/* News first: the events payload is a few KB while the dotted map is a
+   1.4 MB download, so the log/countdown populate straight away and the
+   globe colours its markers as soon as the map lands.  While the feed is
+   loading (or came back empty) re-ask every 2 s instead of waiting for
+   the 15 s beat; a feed that reported an error backs off to 5 s. */
+let NEWS_T=null;
+async function newsLoop(){
+ if(NEWS_T){clearTimeout(NEWS_T);NEWS_T=null}
+ await refreshNews();
+ const wait=FLOADING?1000:(!FEV.length?(FERR?5000:2000):15000);
+ NEWS_T=setTimeout(newsLoop,wait)}
 initGlobe();
-refreshNews();
-setInterval(refreshNews,15000);
+newsLoop();
+loadMap();
 setInterval(fastTick,500);
 requestAnimationFrame(frame);
 """
@@ -3473,3 +3888,999 @@ requestAnimationFrame(frame);
 
 def render_factory() -> str:
     return render_template_string(FACTORY_TMPL, css=CSS, js=FACTORY_JS)
+
+
+CHARTS_TMPL = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MT5 TERMINAL - CHARTS</title>
+<style>{{ css|safe }}</style></head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="sb-brand"><div class="logo"></div>MT5<b>//</b>TERM</div>
+    <div class="sb-sub">trading terminal</div>
+    <div class="sb-section">Workspace</div>
+    <a class="sb-item" href="/"><span class="ic">◈</span>Dashboard</a>
+    <a class="sb-item" href="/accounts"><span class="ic">◫</span>Accounts</a>
+    <a class="sb-item" href="/panel"><span class="ic">▣</span>Trading Panel</a>
+    <a class="sb-item" href="/scheduled"><span class="ic">◇</span>Scheduled Trades</a>
+    <a class="sb-item on" href="/charts"><span class="ic">▤</span>Charts</a>
+    <a class="sb-item" href="/factory"><span class="ic">◈</span>Factory</a>
+    <div class="sb-foot">SPOTDUMP EA · v2</div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">CHARTS</div>
+        <div class="page-sub">live candles · 15 s to 1 week · drawn from the terminal tick feed</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="status-pill" id="sysPill"><span class="dot" id="sysdot"></span>
+        <span id="sysLbl"></span></div>
+      <div id="clock" class="mono"></div>
+    </header>
+    <div class="wrap">
+      <section class="panel chart-panel" id="chPanel">
+        <div class="chart-bar">
+          <div class="chart-sym">
+            <input id="chSym" list="chSyms" autocomplete="off" spellcheck="false"
+              placeholder="symbol - e.g. XAUUSD"></div>
+          <datalist id="chSyms"></datalist>
+          <div class="chart-tfs" id="chTfs"></div>
+          <div class="spacer" style="flex:1"></div>
+          <span class="chip">BID <b id="chBid">-</b></span>
+          <span class="chip">ASK <b id="chAsk">-</b></span>
+          <span class="chip">TF <b id="chTf">15s</b></span>
+          <button class="chart-ico" id="chFull" title="fullscreen">⛶</button>
+        </div>
+        <div class="chart-tools" id="chTools">
+          <span class="ct-lab">IND</span>
+          <button class="ctool ind on" data-ind="ema9">EMA 9</button>
+          <button class="ctool ind on" data-ind="ema21">EMA 21</button>
+          <button class="ctool ind" data-ind="sma50">SMA 50</button>
+          <button class="ctool ind" data-ind="sma200">SMA 200</button>
+          <button class="ctool ind" data-ind="bb">BB 20</button>
+          <button class="ctool ind" data-ind="vwap">VWAP</button>
+          <button class="ctool ind on" data-ind="vol">VOL</button>
+          <button class="ctool ind" data-ind="rsi">RSI 14</button>
+          <button class="ctool ind" data-ind="macd">MACD</button>
+          <button class="ctool ind on" data-ind="signals">L/S</button>
+          <button class="ctool ind on" data-ind="positions">POS</button>
+          <span class="ct-sep"></span>
+          <span class="ct-lab">DRAW</span>
+          <button class="ctool tool on" data-tool="cross" title="crosshair / pan">✛</button>
+          <button class="ctool tool" data-tool="hline" title="horizontal line">―</button>
+          <button class="ctool tool" data-tool="trend" title="trend line">╱</button>
+          <button class="ctool tool" data-tool="rect" title="rectangle">▭</button>
+          <button class="ctool tool" data-tool="fib" title="fib retracement">fib</button>
+          <button class="ctool tool" data-tool="measure" title="measure move">↔</button>
+          <button class="ctool" id="chClearDraw" title="clear drawings">⌫</button>
+          <span class="spacer"></span>
+          <span class="mut" id="chHint">drag to pan · scroll to zoom</span>
+        </div>
+        <div class="chart-wrap empty" id="chWrap">
+          <canvas id="chCv"></canvas>
+          <div class="chart-trade" id="chTrade">
+            <div class="ct-head">
+              <span class="ct-title">TRADE</span>
+              <span class="ct-accs" id="ctAccs">
+                <button data-acc="1" class="on">A1</button><button data-acc="2">A2</button>
+              </span>
+              <span class="ct-sym" id="ctSym">-</span>
+              <span class="ct-quote" id="ctQuote">- / -</span>
+              <button class="ct-min" id="ctMin" title="collapse">−</button>
+            </div>
+            <div class="ct-body">
+              <div class="ct-row">
+                <span class="ct-k">LOT</span>
+                <button class="ct-step" data-lot="-0.01">−</button>
+                <input id="ctLot" type="number" min="0.01" step="0.01" value="0.01">
+                <button class="ct-step" data-lot="0.01">+</button>
+                <span class="ct-chips" id="ctLotChips"></span>
+              </div>
+              <div class="ct-row">
+                <span class="ct-k">QTY</span>
+                <button class="ct-step" data-qty="-1">−</button>
+                <input id="ctQty" type="number" min="1" max="50" step="1" value="1">
+                <button class="ct-step" data-qty="1">+</button>
+                <span class="ct-chips" id="ctQtyChips"></span>
+              </div>
+              <div class="ct-btns">
+                <button class="ct-btn sell" id="ctSell"><span>SELL</span><b id="ctSellPx">-</b></button>
+                <button class="ct-btn buy" id="ctBuy"><span>BUY</span><b id="ctBuyPx">-</b></button>
+              </div>
+              <div class="ct-fb" id="ctFb">market execution</div>
+            </div>
+          </div>
+          <div class="chart-legend" id="chLegend"></div>
+          <div class="chart-empty" id="chEmpty">waiting for the feed...</div>
+        </div>
+        <div class="chart-foot">
+          <span class="mut">scroll = zoom · drag = pan · double-click = reset · live 250 ms</span>
+          <span class="spacer"></span>
+          <span class="mut" id="chStat">-</span>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+<script>{{ js|safe }}</script>
+</body></html>"""
+
+CHARTS_JS = COMMON_JS + """
+/* ---------- live candles, TradingView-style, pure canvas ----------
+   Bars come from /api/charts (ms.py's ChartStore: live 15 s bars from the
+   same spot feed MT5 quotes, resampled to every timeframe).  The renderer
+   draws only the visible window, so a 700-bar payload costs the same as a
+   screenful; panning/zooming never hits the network and the poll just
+   refreshes the newest bars every 250 ms.  Indicators, drawings and the
+   order ticket are all client-side; execution posts to /api/trade. */
+const CH={symbol:'',tf:15,label:'15s',bars:[],digits:5,quote:null,
+ zoom:9,offset:0,follow:true,hover:null,hoverIdx:-1,tfs:[],syms:[],
+ loading:false,err:0,history:{pending:false,loaded:false,bars:0},
+ ind:{ema9:true,ema21:true,sma50:false,sma200:false,bb:false,vwap:false,
+  vol:true,rsi:false,macd:false,signals:true,positions:true},
+ tool:'cross',drawings:{},pending:null,preview:null,measure:null,
+ acc:1,lot:0.01,qty:1,book:null,busy:false,calc:null,layout:null,
+ fb:{text:'',kind:'',ts:0}};
+const TV={bg:'#131722',grid:'#1e222d',text:'#b2b5be',dim:'#787b86',
+ up:'#26a69a',down:'#ef5350',cross:'#758696',last:'#2962ff',
+ border:'#2a2e39',label:'#d1d4dc',draw:'#f0b90b'};
+let CH_PENDING=false,CH_REQ=0,CH_DRAG=null;
+function chNum(v){const d=Math.max(0,Math.min(8,+CH.digits||5));
+ return Number(v).toLocaleString('en-US',{minimumFractionDigits:d,
+  maximumFractionDigits:d})}
+function chPad(n){return String(n).padStart(2,'0')}
+function chVol(v){v=+v||0;
+ if(v>=1e9)return (v/1e9).toFixed(2)+'B';
+ if(v>=1e6)return (v/1e6).toFixed(2)+'M';
+ if(v>=1e3)return (v/1e3).toFixed(1)+'K';
+ return String(Math.round(v))}
+function chTime(t,tf){
+ const d=new Date(t*1000);
+ if(tf<60)return chPad(d.getHours())+':'+chPad(d.getMinutes())+':'+chPad(d.getSeconds());
+ if(tf<86400)return chPad(d.getHours())+':'+chPad(d.getMinutes());
+ return chPad(d.getDate())+' '+d.toLocaleString('en-GB',{month:'short'});}
+function chSMA(vals,p){
+ const out=new Array(vals.length).fill(null);
+ if(!(p>0))return out;
+ let sum=0;
+ for(let i=0;i<vals.length;i++){
+  sum+=vals[i];
+  if(i>=p)sum-=vals[i-p];
+  if(i>=p-1)out[i]=sum/p}
+ return out}
+function chEMA(vals,p){
+ const out=new Array(vals.length).fill(null);
+ if(!vals.length||!(p>0))return out;
+ const k=2/(p+1);let prev=vals[0];out[0]=prev;
+ for(let i=1;i<vals.length;i++){prev=vals[i]*k+prev*(1-k);out[i]=prev}
+ return out}
+function chBB(bars,p,m){
+ const closes=bars.map(function(b){return b.c});
+ const mid=chSMA(closes,p);
+ const up=new Array(mid.length).fill(null);
+ const lo=new Array(mid.length).fill(null);
+ for(let i=0;i<mid.length;i++){
+  if(mid[i]==null)continue;
+  let s=0;
+  for(let j=i-p+1;j<=i;j++){const d=closes[j]-mid[i];s+=d*d}
+  const sd=Math.sqrt(s/p);
+  up[i]=mid[i]+m*sd;lo[i]=mid[i]-m*sd}
+ return {mid:mid,up:up,lo:lo}}
+function chVWAP(bars){
+ let pv=0,v=0;
+ return bars.map(function(b){
+  const tp=(b.h+b.l+b.c)/3;
+  const vol=Math.max(1,+b.v||1);
+  pv+=tp*vol;v+=vol;
+  return pv/v})}
+function chRSI(bars,p){
+ const out=new Array(bars.length).fill(null);
+ if(bars.length<=p||!(p>0))return out;
+ let gain=0,loss=0;
+ for(let i=1;i<=p;i++){
+  const d=bars[i].c-bars[i-1].c;
+  if(d>=0)gain+=d;else loss-=d}
+ gain/=p;loss/=p;
+ out[p]=loss===0?100:100-100/(1+gain/loss);
+ for(let i=p+1;i<bars.length;i++){
+  const d=bars[i].c-bars[i-1].c;
+  gain=(gain*(p-1)+Math.max(d,0))/p;
+  loss=(loss*(p-1)+Math.max(-d,0))/p;
+  out[i]=loss===0?100:100-100/(1+gain/loss)}
+ return out}
+function chMACD(bars,f,s,sig){
+ const closes=bars.map(function(b){return b.c});
+ const ef=chEMA(closes,f),es=chEMA(closes,s);
+ const macd=closes.map(function(_,i){
+  return (ef[i]==null||es[i]==null)?null:ef[i]-es[i]});
+ const signal=new Array(macd.length).fill(null);
+ let prev=null,k=2/(sig+1);
+ for(let i=0;i<macd.length;i++){
+  if(macd[i]==null)continue;
+  prev=prev==null?macd[i]:macd[i]*k+prev*(1-k);
+  signal[i]=prev}
+ const hist=macd.map(function(v,i){
+  return (v==null||signal[i]==null)?null:v-signal[i]});
+ return {macd:macd,signal:signal,hist:hist}}
+function chSignals(closes,fast,slow){
+ const ef=chEMA(closes,fast),es=chEMA(closes,slow),out=[];
+ for(let i=1;i<closes.length;i++){
+  if(ef[i-1]==null||es[i-1]==null||ef[i]==null||es[i]==null)continue;
+  if(ef[i-1]<=es[i-1]&&ef[i]>es[i])out.push({i:i,dir:1});
+  else if(ef[i-1]>=es[i-1]&&ef[i]<es[i])out.push({i:i,dir:-1})}
+ return out}
+function chCalc(){
+ const bars=CH.bars||[];
+ const closes=bars.map(function(b){return b.c});
+ const c={};
+ c.ema9=chEMA(closes,9);c.ema21=chEMA(closes,21);
+ c.sma50=chSMA(closes,50);c.sma200=chSMA(closes,200);
+ c.bb=chBB(bars,20,2);c.vwap=chVWAP(bars);
+ c.rsi=chRSI(bars,14);c.macd=chMACD(bars,12,26,9);
+ c.signals=chSignals(closes,9,21);
+ CH.calc=c;
+ return c}
+function chPaintTfs(){
+ const box=$id('chTfs');if(!box)return;
+ const tfs=CH.tfs.length?CH.tfs:[['15s',15],['30s',30],['1m',60]];
+ box.innerHTML=tfs.map(function(x){
+  return '<button class="'+(+x[1]===+CH.tf?'on':'')+'" data-tf="'+x[1]+'">'+esc(x[0])+'</button>'}).join('');
+ for(const b of box.querySelectorAll('button'))
+  b.onclick=function(){chSetTf(+this.getAttribute('data-tf'))}}
+function chSetTf(tf){
+ if(+tf===+CH.tf)return;
+ CH.tf=+tf;CH.offset=0;CH.follow=true;CH.pending=null;CH.preview=null;
+ CH.measure=null;CH.hoverIdx=-1;
+ const m=(CH.tfs||[]).find(function(x){return +x[1]===+tf});
+ CH.label=m?m[0]:String(tf)+'s';
+ $id('chTf').textContent=CH.label;
+ chPaintTfs();chLoad(true)}
+function chLegendHTML(b,idx){
+ if(!b)return '';
+ const chg=b.o?((b.c-b.o)/b.o*100):0;
+ const col=chg>=0?TV.up:TV.down;
+ let out='<span style="color:'+TV.label+'">'+esc(CH.symbol)+' · '+esc(CH.label)+'</span>'+
+  '<span style="color:'+col+'">   O '+chNum(b.o)+'  H '+chNum(b.h)+
+  '  L '+chNum(b.l)+'  C '+chNum(b.c)+'  '+
+  (chg>=0?'+':'')+chg.toFixed(2)+'%</span>'+
+  '\n<span style="color:'+TV.dim+'">'+
+  new Date(b.t*1000).toLocaleString('en-GB')+' · V '+chVol(b.v)+'</span>';
+ const c=CH.calc;
+ if(c&&idx!=null){
+  const bits=[];
+  const add=function(label,v,col){
+   if(v==null||!isFinite(+v))return;
+   bits.push('<span style="color:'+col+'">'+label+' '+chNum(v)+'</span>')};
+  if(CH.ind.ema9)add('EMA9',c.ema9[idx],'#f5c542');
+  if(CH.ind.ema21)add('EMA21',c.ema21[idx],'#42a5f5');
+  if(CH.ind.sma50)add('SMA50',c.sma50[idx],'#ab47bc');
+  if(CH.ind.sma200)add('SMA200',c.sma200[idx],'#26c6da');
+  if(CH.ind.bb){add('BBU',c.bb.up[idx],'#8f9bb3');add('BBL',c.bb.lo[idx],'#8f9bb3')}
+  if(CH.ind.vwap)add('VWAP',c.vwap[idx],'#ff9800');
+  if(CH.ind.rsi&&c.rsi[idx]!=null)bits.push('<span style="color:#ce93d8">RSI '+c.rsi[idx].toFixed(1)+'</span>');
+  if(CH.ind.macd&&c.macd.macd[idx]!=null){
+   bits.push('<span style="color:#42a5f5">MACD '+chNum(c.macd.macd[idx])+'</span>');
+   if(c.macd.signal[idx]!=null)bits.push('<span style="color:#ff9800">SIG '+chNum(c.macd.signal[idx])+'</span>')}
+  if(bits.length)out+='\n'+bits.join('  ')}
+ return out}
+function chPaintMeta(){
+ const q=CH.quote||{};
+ $id('chBid').textContent=(q.bid!=null&&q.bid!=='')?chNum(q.bid):'-';
+ $id('chAsk').textContent=(q.ask!=null&&q.ask!=='')?chNum(q.ask):'-';
+ $id('chTf').textContent=CH.label;
+ const wrap=$id('chWrap'),hist=CH.history||{};
+ if(!CH.bars.length){
+  wrap.classList.add('empty');
+  $id('chEmpty').textContent=(CH.tf>=60
+   ?('loading '+CH.symbol+' '+CH.label+' history from the terminal...')
+   :('warming up '+CH.symbol+' '+CH.label+
+     ' - live bars fill in as ticks arrive'));
+  $id('chStat').textContent='0 bars';
+  $id('chLegend').innerHTML='';
+  return}
+ wrap.classList.remove('empty');
+ const b=CH.bars[CH.bars.length-1];
+ const chg=b.o?((b.c-b.o)/b.o*100):0;
+ $id('chStat').textContent=CH.bars.length+' bars'+
+  (CH.tf>=60?(' · history '+(hist.bars||0)+(hist.pending?' (loading more...)':'')):'')+
+  ' · live '+CH.timeAgo(b.t)+' · session '+(chg>=0?'+':'')+chg.toFixed(2)+'%'}
+CH.timeAgo=function(t){
+ const s=Math.max(0,Math.round(Date.now()/1000-t));
+ return s<2?'now':(s<60?s+'s ago':Math.round(s/60)+'m ago')};
+async function chLoadSymbols(){
+ try{const j=await api('/api/charts/symbols');
+  CH.syms=j.symbols||[];
+  const dl=$id('chSyms');
+  if(dl)dl.innerHTML=CH.syms.map(function(s){return '<option value="'+esc(s)+'">'}).join('');
+  if(!CH.symbol&&j.default){CH.symbol=j.default;$id('chSym').value=j.default}
+  chLoad(true)
+ }catch(e){chFail(e.message)}}
+async function chLoad(force){
+ if(CH.loading){if(force)CH_PENDING=true;return}
+ CH.loading=true;
+ const req=++CH_REQ;
+ try{
+  const j=await api('/api/charts?symbol='+encodeURIComponent(CH.symbol||'')+
+   '&tf='+CH.tf+'&n=700');
+  if(req!==CH_REQ)return;
+  CH.bars=j.bars||[];CH.digits=j.digits||CH.digits;CH.quote=j.quote||null;
+  CH.history=j.history||{pending:false,loaded:false,bars:0};
+  if((j.tfs||[]).length&&!CH.tfs.length){CH.tfs=j.tfs;chPaintTfs()}
+  if(!CH.symbol&&j.symbol){CH.symbol=j.symbol;$id('chSym').value=j.symbol}
+  CH.err=0;chCalc();chPaintMeta();drawChart()
+ }catch(e){if(req===CH_REQ)chFail(e.message)}
+ finally{CH.loading=false;if(CH_PENDING){CH_PENDING=false;chLoad(true)}}}
+function chFail(msg){
+ CH.err++;
+ const wrap=$id('chWrap');
+ if(!CH.bars.length){
+  wrap.classList.add('empty');
+  const el=$id('chEmpty');
+  if(el)el.textContent='chart offline - '+msg+' (retrying)'}
+ const pill=$id('sysPill');
+ if(pill&&CH.err>2){pill.className='status-pill bad';
+  $id('sysLbl').textContent='CHART OFFLINE'}}
+function chLoadDrawings(){
+ try{CH.drawings=JSON.parse(localStorage.getItem('mt5.chart.drawings.v1')||'{}')||{}}
+ catch(e){CH.drawings={}}}
+function chSaveDrawings(){
+ try{localStorage.setItem('mt5.chart.drawings.v1',JSON.stringify(CH.drawings))}
+ catch(e){}}
+function chDrawKey(){return (CH.symbol||'-').toUpperCase()+'|'+CH.tf}
+function chDrawList(){
+ const k=chDrawKey();
+ if(!CH.drawings[k])CH.drawings[k]=[];
+ return CH.drawings[k]}
+function chXAt(i){
+ const L=CH.layout;if(!L)return 0;
+ return L.drawW-L.bw*(L.count-1-i)-L.bw/2}
+function chYAt(p){
+ const L=CH.layout;if(!L||L.hi===L.lo)return 0;
+ return L.padT+(L.hi-p)/(L.hi-L.lo)*L.priceH}
+function chXForTime(t){
+ const L=CH.layout,v=CH.bars;
+ if(!L||!v.length)return 0;
+ const start=L.start,end=start+L.count;
+ if(t<=v[start].t)
+  return chXAt(0)-(v[start].t-t)/Math.max(1,L.tf)*L.bw;
+ if(t>=v[end-1].t)
+  return chXAt(L.count-1)+(t-v[end-1].t)/Math.max(1,L.tf)*L.bw;
+ let lo=start,hi=end-1;
+ while(lo<hi){const mid=(lo+hi)>>1;if(v[mid].t<t)lo=mid+1;else hi=mid}
+ const i=lo;
+ if(v[i].t===t)return chXAt(i-start);
+ const i0=i-1,t0=v[i0].t,t1=v[i].t;
+ const f=(t-t0)/Math.max(1,t1-t0);
+ return chXAt(i0-start)+(chXAt(i-start)-chXAt(i0-start))*f}
+function chTimeForX(x){
+ const L=CH.layout,v=CH.bars;
+ if(!L||!v.length)return 0;
+ const i=Math.max(0,Math.min(L.count-1,
+  Math.round((x-(L.drawW-L.count*L.bw))/L.bw)));
+ return v[L.start+i].t}
+function chPriceForY(y){
+ const L=CH.layout;if(!L)return 0;
+ return L.hi-(y-L.padT)/L.priceH*(L.hi-L.lo)}
+function chPoint(e){
+ const cv=$id('chCv'),r=cv.getBoundingClientRect();
+ const x=e.clientX-r.left,y=e.clientY-r.top;
+ return {x:x,y:y,t:chTimeForX(x),p:chPriceForY(y)}}
+function chSeries(ctx,vals,start,count,yFn,color,width,dash){
+ if(!vals)return;
+ ctx.strokeStyle=color;ctx.lineWidth=width||1.2;
+ ctx.setLineDash(dash||[]);ctx.beginPath();
+ let begun=false;
+ for(let i=0;i<count;i++){
+  const v=vals[start+i];
+  if(v==null||!isFinite(+v)){begun=false;continue}
+  const x=chXAt(i),y=yFn(v);
+  if(!begun){ctx.moveTo(x,y);begun=true}else ctx.lineTo(x,y)}
+ ctx.stroke();ctx.setLineDash([])}
+function chBand(ctx,up,lo,start,count,yFn,fill){
+ if(!up||!lo)return;
+ ctx.beginPath();
+ let begun=false;
+ for(let i=0;i<count;i++){
+  const v=up[start+i];if(v==null)continue;
+  const x=chXAt(i),y=yFn(v);
+  if(!begun){ctx.moveTo(x,y);begun=true}else ctx.lineTo(x,y)}
+ for(let i=count-1;i>=0;i--){
+  const v=lo[start+i];if(v==null)continue;
+  ctx.lineTo(chXAt(i),yFn(v))}
+ ctx.closePath();ctx.fillStyle=fill;ctx.fill()}
+function chSameSymbol(a,b){
+ a=String(a||'').toUpperCase();b=String(b||'').toUpperCase();
+ if(!a||!b)return false;
+ if(a===b)return true;
+ const ab=a.split('.')[0],bb=b.split('.')[0];
+ return ab===bb||a.indexOf(bb)===0||b.indexOf(ab)===0}
+function chPositions(){
+ const acc=((CH.book&&CH.book.accounts)||{})[String(CH.acc)]||{};
+ const ps=acc.positions||[];
+ return ps.filter(function(p){return chSameSymbol(p.symbol,CH.symbol)})}
+function chDrawPositions(ctx,L){
+ if(!CH.ind.positions)return;
+ const ps=chPositions();
+ ctx.font='9px ui-monospace,Consolas,monospace';ctx.textBaseline='middle';
+ for(const p of ps){
+  const price=+p.open;if(!(price>0))continue;
+  const y=chYAt(price);if(y<L.padT||y>L.padT+L.priceH)continue;
+  const side=String(p.side||'').toUpperCase();
+  const col=side==='BUY'?TV.up:TV.down;
+  ctx.strokeStyle=col;ctx.lineWidth=1;ctx.setLineDash([5,3]);
+  ctx.beginPath();ctx.moveTo(0,Math.round(y)+.5);
+  ctx.lineTo(L.drawW,Math.round(y)+.5);ctx.stroke();ctx.setLineDash([]);
+  const txt=(side==='BUY'?'LONG':'SHORT')+' '+fmt(p.lot,2)+' @ '+chNum(price);
+  ctx.textAlign='right';ctx.fillStyle=col;
+  ctx.fillText(txt,L.drawW-4,y-7);
+  const sl=+p.sl,tp=+p.tp;
+  if(sl>0){
+   const sy=chYAt(sl);
+   if(sy>=L.padT&&sy<=L.padT+L.priceH){
+    ctx.strokeStyle='rgba(239,83,80,.7)';ctx.setLineDash([2,3]);
+    ctx.beginPath();ctx.moveTo(0,Math.round(sy)+.5);ctx.lineTo(L.drawW,Math.round(sy)+.5);ctx.stroke();
+    ctx.setLineDash([]);ctx.fillStyle='rgba(239,83,80,.9)';
+    ctx.textAlign='right';ctx.fillText('SL',L.drawW-4,sy-6)}}
+  if(tp>0){
+   const ty=chYAt(tp);
+   if(ty>=L.padT&&ty<=L.padT+L.priceH){
+    ctx.strokeStyle='rgba(38,166,154,.7)';ctx.setLineDash([2,3]);
+    ctx.beginPath();ctx.moveTo(0,Math.round(ty)+.5);ctx.lineTo(L.drawW,Math.round(ty)+.5);ctx.stroke();
+    ctx.setLineDash([]);ctx.fillStyle='rgba(38,166,154,.9)';
+    ctx.textAlign='right';ctx.fillText('TP',L.drawW-4,ty-6)}}}}
+function chDrawShape(ctx,d,alpha){
+ const x1=chXForTime(d.t1),x2=chXForTime(d.t2);
+ const y1=chYAt(d.p1),y2=chYAt(d.p2);
+ ctx.save();ctx.globalAlpha=alpha==null?1:alpha;
+ ctx.strokeStyle=TV.draw;ctx.fillStyle='rgba(240,185,11,.10)';
+ ctx.lineWidth=1.3;ctx.setLineDash([]);
+ if(d.type==='trend'){
+  ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+  ctx.fillStyle=TV.draw;
+  ctx.beginPath();ctx.arc(x1,y1,2.4,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(x2,y2,2.4,0,Math.PI*2);ctx.fill()}
+ else if(d.type==='rect'){
+  ctx.beginPath();ctx.rect(Math.min(x1,x2),Math.min(y1,y2),
+   Math.abs(x2-x1),Math.abs(y2-y1));
+  ctx.fill();ctx.stroke()}
+ else if(d.type==='fib'){
+  const levels=[0,0.236,0.382,0.5,0.618,0.786,1];
+  const xa=Math.min(x1,x2),xb=Math.max(x1,x2);
+  ctx.font='9px ui-monospace,Consolas,monospace';
+  ctx.textBaseline='middle';
+  for(const lv of levels){
+   const p=d.p1+(d.p2-d.p1)*lv;
+   const y=chYAt(p);
+   ctx.strokeStyle=lv===0||lv===1?'#f0b90b':'rgba(240,185,11,.55)';
+   ctx.setLineDash(lv===0||lv===1?[]:[3,3]);
+   ctx.beginPath();ctx.moveTo(xa,y);ctx.lineTo(xb,y);ctx.stroke();
+   ctx.setLineDash([]);
+   ctx.fillStyle='#d1a80b';ctx.textAlign='left';
+   ctx.fillText(lv.toFixed(3)+'  '+chNum(p),xb+4,y)}
+  ctx.strokeStyle='rgba(240,185,11,.35)';
+  ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke()}
+ ctx.restore()}
+function chDrawMeasure(ctx,L){
+ const m=CH.measure;if(!m)return;
+ const x1=chXForTime(m.t1),x2=chXForTime(m.t2);
+ const y1=chYAt(m.p1),y2=chYAt(m.p2);
+ const up=m.p2>=m.p1,col=up?TV.up:TV.down;
+ ctx.save();ctx.strokeStyle=col;ctx.fillStyle=up?'rgba(38,166,154,.12)':'rgba(239,83,80,.12)';
+ ctx.lineWidth=1.2;ctx.setLineDash([4,3]);
+ ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+ ctx.setLineDash([]);
+ ctx.beginPath();ctx.rect(Math.min(x1,x2),Math.min(y1,y2),
+  Math.abs(x2-x1),Math.abs(y2-y1));ctx.fill();
+ ctx.fillStyle=col;
+ ctx.beginPath();ctx.arc(x1,y1,2.5,0,Math.PI*2);ctx.fill();
+ ctx.beginPath();ctx.arc(x2,y2,2.5,0,Math.PI*2);ctx.fill();
+ const pip=Math.pow(10,-Math.max(0,(CH.digits||5)-1));
+ const d=m.p2-m.p1,pct=m.p1?(d/m.p1*100):0;
+ const txt=(d>=0?'+':'')+(d/pip).toFixed(1)+' pips  '+
+  (pct>=0?'+':'')+pct.toFixed(2)+'%';
+ ctx.font='10px ui-monospace,Consolas,monospace';ctx.textBaseline='middle';
+ const tw=ctx.measureText(txt).width+10;
+ const tx=Math.max(2,Math.min(L.drawW-tw-2,(x1+x2)/2-tw/2));
+ const ty=Math.max(L.padT+10,Math.min(L.padT+L.priceH-10,(y1+y2)/2-12));
+ ctx.fillStyle='rgba(19,23,34,.92)';ctx.fillRect(tx,ty-8,tw,16);
+ ctx.strokeStyle=col;ctx.strokeRect(tx+.5,ty-7.5,tw-1,15);
+ ctx.fillStyle=col;ctx.textAlign='center';ctx.fillText(txt,tx+tw/2,ty);
+ ctx.restore()}
+function chDrawingsRender(ctx,L){
+ ctx.save();
+ ctx.beginPath();ctx.rect(0,L.padT,L.drawW,L.priceH);ctx.clip();
+ const list=chDrawList();
+ for(const d of list){
+  if(d.type==='hline'){
+   const y=chYAt(d.p);
+   if(y<L.padT||y>L.padT+L.priceH)continue;
+   ctx.strokeStyle=TV.draw;ctx.lineWidth=1;ctx.setLineDash([6,3]);
+   ctx.beginPath();ctx.moveTo(0,Math.round(y)+.5);
+   ctx.lineTo(L.drawW,Math.round(y)+.5);ctx.stroke();ctx.setLineDash([]);
+   ctx.font='9px ui-monospace,Consolas,monospace';ctx.textBaseline='middle';
+   const txt=chNum(d.p),tw=ctx.measureText(txt).width+10;
+   ctx.fillStyle=TV.draw;ctx.fillRect(L.drawW-tw-2,y-8,tw,16);
+   ctx.fillStyle='#131722';ctx.textAlign='center';
+   ctx.fillText(txt,L.drawW-tw/2-2,y)}
+  else chDrawShape(ctx,d,1)}
+ if(CH.pending&&CH.preview)
+  chDrawShape(ctx,{type:CH.pending.tool,t1:CH.pending.t1,p1:CH.pending.p1,
+   t2:CH.preview.t,p2:CH.preview.p},0.75);
+ chDrawMeasure(ctx,L);
+ ctx.restore()}
+function chDrawVolume(ctx,L,start,count,view){
+ if(!CH.ind.vol)return;
+ const top=L.volTop,h=L.volH;
+ let vmax=1;
+ for(const b of view){const v=+b.v||0;if(v>vmax)vmax=v}
+ ctx.fillStyle=TV.dim;ctx.font='9px ui-monospace,Consolas,monospace';
+ ctx.textAlign='left';ctx.textBaseline='middle';
+ ctx.fillText('VOL',4,top+9);
+ ctx.textAlign='right';
+ ctx.fillText('V '+chVol(view[view.length-1]?view[view.length-1].v:0),
+  L.drawW-4,top+9);
+ for(let i=0;i<count;i++){
+  const b=view[i],v=+b.v||0;
+  const bh=Math.max(1,v/vmax*h);
+  const x=chXAt(i);
+  ctx.fillStyle=b.c>=b.o?'rgba(38,166,154,.55)':'rgba(239,83,80,.55)';
+  ctx.fillRect(x-L.bw*0.33,top+h-bh,L.bw*0.66,bh)}
+ ctx.strokeStyle=TV.grid;ctx.beginPath();
+ ctx.moveTo(0,top+.5);ctx.lineTo(L.drawW,top+.5);ctx.stroke()}
+function chDrawOsc(ctx,L,start,count,kind){
+ if(!kind)return;
+ const top=L.oscTop,h=L.oscH;
+ ctx.font='9px ui-monospace,Consolas,monospace';ctx.textBaseline='middle';
+ if(kind==='rsi'){
+  const yFn=function(v){return top+(100-v)/100*h};
+  ctx.fillStyle='rgba(239,83,80,.05)';ctx.fillRect(0,top,L.drawW,h*0.3);
+  ctx.fillStyle='rgba(38,166,154,.05)';ctx.fillRect(0,top+h*0.7,L.drawW,h*0.3);
+  for(const lv of [30,50,70]){
+   const y=yFn(lv);
+   ctx.strokeStyle=lv===50?'rgba(117,134,150,.35)':'rgba(117,134,150,.5)';
+   ctx.setLineDash(lv===50?[3,3]:[]);
+   ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(L.drawW,y);ctx.stroke();
+   ctx.setLineDash([]);
+   ctx.fillStyle=TV.dim;ctx.textAlign='left';ctx.fillText(String(lv),4,y)}
+  chSeries(ctx,CH.calc.rsi,start,count,yFn,'#ce93d8',1.3);
+  const last=CH.calc.rsi[CH.bars.length-1];
+  ctx.fillStyle='#ce93d8';ctx.textAlign='right';
+  ctx.fillText('RSI 14'+(last!=null?' '+last.toFixed(1):''),L.drawW-4,top+9)}
+ else{
+  const m=CH.calc.macd;
+  let lo=0,hi=0;
+  for(let i=0;i<count;i++){
+   const vals=[m.macd[start+i],m.signal[start+i],m.hist[start+i]];
+   for(const v of vals){if(v==null||!isFinite(+v))continue;
+    if(v<lo)lo=v;if(v>hi)hi=v}}
+  if(hi-lo<1e-12){hi=1;lo=-1}
+  const pad=(hi-lo)*0.15;lo-=pad;hi+=pad;
+  const yFn=function(v){return top+(hi-v)/(hi-lo)*h};
+  const y0=yFn(0);
+  ctx.strokeStyle='rgba(117,134,150,.45)';ctx.setLineDash([3,3]);
+  ctx.beginPath();ctx.moveTo(0,y0);ctx.lineTo(L.drawW,y0);ctx.stroke();
+  ctx.setLineDash([]);
+  for(let i=0;i<count;i++){
+   const v=m.hist[start+i];if(v==null)continue;
+   const x=chXAt(i),y=yFn(v);
+   ctx.fillStyle=v>=0?'rgba(38,166,154,.55)':'rgba(239,83,80,.55)';
+   ctx.fillRect(x-L.bw*0.3,Math.min(y,y0),L.bw*0.6,Math.max(1,Math.abs(y-y0)))}
+  chSeries(ctx,m.macd,start,count,yFn,'#42a5f5',1.3);
+  chSeries(ctx,m.signal,start,count,yFn,'#ff9800',1.3);
+  const mv=m.macd[CH.bars.length-1],sv=m.signal[CH.bars.length-1];
+  ctx.fillStyle=TV.dim;ctx.textAlign='right';
+  ctx.fillText('MACD 12 26 9'+(mv!=null?'  '+chNum(mv):'')+
+   (sv!=null?' / '+chNum(sv):''),L.drawW-4,top+9)}
+ ctx.strokeStyle=TV.grid;ctx.beginPath();
+ ctx.moveTo(0,top+.5);ctx.lineTo(L.drawW,top+.5);ctx.stroke()}
+function drawChart(){
+ const cv=$id('chCv'),wrap=$id('chWrap');
+ if(!cv||!wrap)return;
+ const W=wrap.clientWidth,H=wrap.clientHeight;
+ if(!W||!H)return;
+ const dpr=Math.min(window.devicePixelRatio||1,2);
+ if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){
+  cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr)}
+ const ctx=cv.getContext('2d');
+ ctx.setTransform(dpr,0,0,dpr,0,0);
+ ctx.fillStyle=TV.bg;ctx.fillRect(0,0,W,H);
+ const bars=CH.bars;
+ if(!bars.length){CH.layout=null;return}
+ if(!CH.calc)chCalc();
+ const padR=66,padB=22,padT=8;
+ const bw=Math.max(2,CH.zoom);
+ const plotW=Math.max(80,W-padR);
+ const rightGap=Math.max(30,Math.round(bw*4.5));
+ const drawW=Math.max(60,plotW-rightGap);
+ const maxBars=Math.max(8,Math.floor(drawW/bw));
+ if(CH.follow)CH.offset=0;
+ CH.offset=Math.max(0,Math.min(CH.offset,Math.max(0,bars.length-maxBars)));
+ const count=Math.min(maxBars,bars.length);
+ const end=bars.length-CH.offset;
+ const start=Math.max(0,end-count);
+ const view=bars.slice(start,end);
+ const volOn=!!CH.ind.vol;
+ const osc=CH.ind.rsi?'rsi':(CH.ind.macd?'macd':null);
+ const volH=volOn?Math.max(34,Math.round(H*0.11)):0;
+ const oscH=osc?Math.max(64,Math.round(H*0.18)):0;
+ const gapV=volOn?6:0,gapO=osc?6:0;
+ const priceH=Math.max(70,H-padB-padT-volH-oscH-gapV-gapO);
+ const volTop=padT+priceH+gapV;
+ const oscTop=volTop+volH+gapO;
+ let lo=Infinity,hi=-Infinity;
+ for(const b of view){if(b.h>hi)hi=b.h;if(b.l<lo)lo=b.l}
+ const inc=function(arr){
+  if(!arr)return;
+  for(let i=0;i<count;i++){
+   const v=arr[start+i];
+   if(v==null||!isFinite(+v))continue;
+   if(v<lo)lo=v;if(v>hi)hi=v}};
+ if(CH.ind.ema9)inc(CH.calc.ema9);
+ if(CH.ind.ema21)inc(CH.calc.ema21);
+ if(CH.ind.sma50)inc(CH.calc.sma50);
+ if(CH.ind.sma200)inc(CH.calc.sma200);
+ if(CH.ind.vwap)inc(CH.calc.vwap);
+ if(CH.ind.bb){inc(CH.calc.bb.up);inc(CH.calc.bb.lo)}
+ if(!isFinite(lo)||!isFinite(hi))return;
+ if(hi-lo<1e-9){const m=Math.max(Math.abs(hi)*0.0002,1e-9);hi+=m;lo-=m}
+ const room=(hi-lo)*0.08;hi+=room;lo-=room;
+ const xAt=function(i){return drawW-bw*(count-1-i)-bw/2};
+ const yAt=function(p){return padT+(hi-p)/(hi-lo)*priceH};
+ const L={W:W,H:H,padR:padR,padB:padB,padT:padT,plotW:plotW,drawW:drawW,
+  priceH:priceH,volH:volH,oscH:oscH,volTop:volTop,oscTop:oscTop,
+  bw:bw,count:count,start:start,lo:lo,hi:hi,tf:CH.tf};
+ CH.layout=L;
+ ctx.font='11px ui-monospace,Consolas,monospace';
+ ctx.textBaseline='middle';
+ ctx.lineWidth=1;
+ for(let k=0;k<=5;k++){
+  const p=hi-(hi-lo)*k/5,y=Math.round(yAt(p))+.5;
+  ctx.strokeStyle=TV.grid;ctx.beginPath();ctx.moveTo(0,y);
+  ctx.lineTo(plotW,y);ctx.stroke();
+  ctx.fillStyle=TV.dim;ctx.textAlign='left';
+  ctx.fillText(chNum(p),plotW+8,y)}
+ const ticks=Math.max(2,Math.min(8,Math.floor(drawW/120)));
+ for(let k=0;k<=ticks;k++){
+  const x=k===ticks?drawW-1:(k*(drawW-1)/ticks);
+  const bi=Math.max(0,Math.min(count-1,
+   Math.floor((x-(drawW-count*bw))/bw)));
+  ctx.strokeStyle=TV.grid;ctx.beginPath();
+  ctx.moveTo(Math.round(x)+.5,padT);
+  ctx.lineTo(Math.round(x)+.5,H-padB);ctx.stroke();
+  const lbl=chTime(view[bi].t,CH.tf);
+  ctx.fillStyle=TV.dim;
+  if(x<34){ctx.textAlign='left';ctx.fillText(lbl,3,H-9)}
+  else if(x>drawW-34){ctx.textAlign='right';ctx.fillText(lbl,drawW-3,H-9)}
+  else{ctx.textAlign='center';ctx.fillText(lbl,x,H-9)}}
+ ctx.strokeStyle=TV.border;ctx.lineWidth=1;
+ ctx.beginPath();ctx.moveTo(plotW+.5,0);ctx.lineTo(plotW+.5,H);ctx.stroke();
+ ctx.beginPath();ctx.moveTo(0,H-padB+.5);ctx.lineTo(plotW,H-padB+.5);ctx.stroke();
+ if(volOn){ctx.beginPath();ctx.moveTo(0,volTop+.5);ctx.lineTo(plotW,volTop+.5);ctx.stroke()}
+ if(osc){ctx.beginPath();ctx.moveTo(0,oscTop+.5);ctx.lineTo(plotW,oscTop+.5);ctx.stroke()}
+ const bodyW=Math.max(1,Math.min(bw*0.66,bw-1));
+ for(let i=0;i<count;i++){
+  const b=view[i],up=b.c>=b.o,x=xAt(i);
+  const col=up?TV.up:TV.down;
+  const yH=yAt(b.h),yL=yAt(b.l),yO=yAt(b.o),yC=yAt(b.c);
+  ctx.strokeStyle=col;ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(Math.round(x)+.5,Math.round(yH));
+  ctx.lineTo(Math.round(x)+.5,Math.round(yL));ctx.stroke();
+  const top=Math.min(yO,yC),bot=Math.max(yO,yC);
+  ctx.fillStyle=col;
+  ctx.fillRect(Math.round(x-bodyW/2),Math.round(top),
+   Math.max(1,Math.round(bodyW)),Math.max(1,Math.round(bot-top)))}
+ ctx.save();
+ ctx.beginPath();ctx.rect(0,padT,drawW,priceH);ctx.clip();
+ if(CH.ind.bb){
+  chBand(ctx,CH.calc.bb.up,CH.calc.bb.lo,start,count,yAt,'rgba(41,98,255,.06)');
+  chSeries(ctx,CH.calc.bb.up,start,count,yAt,'#8f9bb3',1,[3,3]);
+  chSeries(ctx,CH.calc.bb.mid,start,count,yAt,'#8f9bb3',1);
+  chSeries(ctx,CH.calc.bb.lo,start,count,yAt,'#8f9bb3',1,[3,3])}
+ if(CH.ind.ema9)chSeries(ctx,CH.calc.ema9,start,count,yAt,'#f5c542',1.3);
+ if(CH.ind.ema21)chSeries(ctx,CH.calc.ema21,start,count,yAt,'#42a5f5',1.3);
+ if(CH.ind.sma50)chSeries(ctx,CH.calc.sma50,start,count,yAt,'#ab47bc',1.3);
+ if(CH.ind.sma200)chSeries(ctx,CH.calc.sma200,start,count,yAt,'#26c6da',1.3);
+ if(CH.ind.vwap)chSeries(ctx,CH.calc.vwap,start,count,yAt,'#ff9800',1.3,[5,3]);
+ if(CH.ind.signals){
+  for(const s of CH.calc.signals){
+   if(s.i<start||s.i>=start+count)continue;
+   const b=bars[s.i],x=xAt(s.i-start);
+   if(s.dir>0){
+    const y=Math.max(padT+4,Math.min(padT+priceH-4,yAt(b.l)+9));
+    ctx.fillStyle=TV.up;ctx.beginPath();ctx.moveTo(x,y-4);
+    ctx.lineTo(x-4,y+4);ctx.lineTo(x+4,y+4);ctx.closePath();ctx.fill()}
+   else{
+    const y=Math.max(padT+4,Math.min(padT+priceH-4,yAt(b.h)-9));
+    ctx.fillStyle=TV.down;ctx.beginPath();ctx.moveTo(x,y+4);
+    ctx.lineTo(x-4,y-4);ctx.lineTo(x+4,y-4);ctx.closePath();ctx.fill()}}}
+ chDrawPositions(ctx,L);
+ ctx.restore();
+ chDrawingsRender(ctx,L);
+ chDrawVolume(ctx,L,start,count,view);
+ chDrawOsc(ctx,L,start,count,osc);
+ const last=view[view.length-1];
+ const ly=Math.round(yAt(last.c))+.5;
+ ctx.strokeStyle=TV.last;ctx.setLineDash([4,3]);ctx.beginPath();
+ ctx.moveTo(0,ly);ctx.lineTo(plotW,ly);ctx.stroke();ctx.setLineDash([]);
+ ctx.fillStyle=TV.last;ctx.fillRect(plotW,ly-9,padR,18);
+ ctx.fillStyle='#fff';ctx.textAlign='left';
+ ctx.fillText(chNum(last.c),plotW+6,ly);
+ CH.hoverIdx=-1;
+ if(CH.hover&&CH.hover.x>=0&&CH.hover.x<=drawW&&
+    CH.hover.y>=padT&&CH.hover.y<=H-padB){
+  const i=Math.max(0,Math.min(count-1,
+   Math.floor((CH.hover.x-(drawW-count*bw))/bw)));
+  const hx=Math.round(xAt(i))+.5,hy=Math.round(CH.hover.y)+.5;
+  CH.hoverIdx=start+i;
+  ctx.strokeStyle=TV.cross;ctx.setLineDash([3,3]);ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(hx,padT);ctx.lineTo(hx,H-padB);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(0,hy);ctx.lineTo(plotW,hy);ctx.stroke();
+  ctx.setLineDash([]);
+  if(hy>=padT&&hy<=padT+priceH){
+   const p=hi-(hy-padT)/priceH*(hi-lo);
+   ctx.fillStyle='#363a45';ctx.fillRect(plotW,hy-9,padR,18);
+   ctx.fillStyle=TV.label;ctx.textAlign='left';
+   ctx.fillText(chNum(p),plotW+6,hy)}
+  ctx.fillStyle='#363a45';ctx.textAlign='center';
+  const lbl=chTime(view[i].t,CH.tf),lw=ctx.measureText(lbl).width+12;
+  ctx.fillRect(Math.max(0,Math.min(plotW-lw,hx-lw/2)),H-19,lw,18);
+  ctx.fillStyle=TV.label;
+  ctx.fillText(lbl,Math.max(lw/2,Math.min(plotW-lw/2,hx)),H-9)}
+ const hb=CH.hoverIdx>=0?CH.bars[CH.hoverIdx]:bars[bars.length-1];
+ $id('chLegend').innerHTML=chLegendHTML(hb,
+  CH.hoverIdx>=0?CH.hoverIdx:bars.length-1)}
+function chQuote(){
+ if(CH.quote&&(CH.quote.bid!=null||CH.quote.ask!=null))return CH.quote;
+ const spots=(CH.book&&CH.book.spots)||{};
+ let q=spots[CH.symbol];
+ if(q==null){
+  for(const k in spots){
+   if(chSameSymbol(k,CH.symbol)){q=spots[k];break}}}
+ if(Array.isArray(q))return {bid:q[0],ask:q[1]};
+ return q||{}}
+function chFb(text,kind){
+ CH.fb={text:text,kind:kind||'',ts:Date.now()};
+ chPaintTrade()}
+function chPaintTrade(){
+ const tw=$id('chTrade');if(!tw)return;
+ const q=chQuote();
+ const bid=+q.bid,ask=+q.ask,has=isFinite(bid)&&bid>0;
+ $id('ctSym').textContent=CH.symbol||'-';
+ $id('ctQuote').textContent=(has?chNum(bid):'-')+' / '+
+  (isFinite(ask)&&ask>0?chNum(ask):'-');
+ $id('ctSellPx').textContent=has?chNum(bid):'-';
+ $id('ctBuyPx').textContent=(isFinite(ask)&&ask>0)?chNum(ask):'-';
+ for(const b of document.querySelectorAll('#ctAccs button'))
+  b.classList.toggle('on',+b.getAttribute('data-acc')===+CH.acc);
+ const lot=$id('ctLot');if(lot&&document.activeElement!==lot)
+  lot.value=(+CH.lot).toFixed(2);
+ const qty=$id('ctQty');if(qty&&document.activeElement!==qty)
+  qty.value=String(CH.qty);
+ for(const b of document.querySelectorAll('#ctLotChips button'))
+  b.classList.toggle('on',Math.abs(+b.getAttribute('data-lot')-CH.lot)<1e-9);
+ for(const b of document.querySelectorAll('#ctQtyChips button'))
+  b.classList.toggle('on',+b.getAttribute('data-qty')===CH.qty);
+ const a=((CH.book&&CH.book.accounts)||{})[String(CH.acc)]||{};
+ const bal=+a.balance,free=+a.margin_free;
+ let fb='market execution · A'+CH.acc;
+ if(isFinite(bal)&&isFinite(free))
+  fb='A'+CH.acc+' · bal '+fmt(bal,2)+' · free '+fmt(free,2);
+ let kind='';
+ if(CH.busy){fb='sending order...';kind=''}
+ else if(CH.fb.text&&Date.now()-CH.fb.ts<7000){fb=CH.fb.text;kind=CH.fb.kind}
+ const fbEl=$id('ctFb');
+ if(fbEl){fbEl.textContent=fb;fbEl.className='ct-fb'+(kind?' '+kind:'')}
+ const off=!has||CH.busy;
+ for(const id of ['ctSell','ctBuy']){
+  const b=$id(id);if(!b)continue;
+  b.disabled=off;b.classList.toggle('off',off)}}
+function chSetAcc(n){
+ CH.acc=+n===2?2:1;
+ chPaintTrade();chLoadBook();drawChart()}
+function chSetLot(v){
+ v=parseFloat(v);
+ if(!isFinite(v))v=0.01;
+ v=Math.max(0.01,Math.min(100,Math.round(v*100)/100));
+ CH.lot=v;chPaintTrade()}
+function chSetQty(v){
+ v=parseInt(v,10);
+ if(!isFinite(v))v=1;
+ v=Math.max(1,Math.min(50,v));
+ CH.qty=v;chPaintTrade()}
+async function chTrade(side){
+ if(CH.busy)return;
+ const lot=+CH.lot,qty=+CH.qty;
+ if(!(lot>0)||!(qty>0)){chFb('bad lot / qty','err');return}
+ if(!CH.symbol){chFb('pick a symbol first','err');return}
+ const q=chQuote(),px=side==='BUY'?+q.ask:+q.bid;
+ CH.busy=true;chFb('sending '+side+' '+qty+'x'+lot+'...','');
+ try{
+  const j=await post('/api/trade',{account:CH.acc,symbol:CH.symbol,
+   side:side,lot:lot,n:qty});
+  chFb('FILLED '+side+' '+qty+'x'+lot+' @ '+
+   (px>0?chNum(px):'-')+(j&&j.ms?(' · '+j.ms+' ms'):''),'ok');
+  toast('order sent: '+side+' '+CH.symbol,true);
+  chLoadBook();chLoad(true)
+ }catch(e){
+  chFb('REJECTED: '+e.message,'err');
+  toast('order rejected: '+e.message,false)}
+ finally{CH.busy=false;chPaintTrade()}}
+async function chLoadBook(){
+ try{const j=await api('/api/panel');CH.book=j;chPaintTrade();drawChart()}
+ catch(e){}}
+function chCursor(){return CH.tool==='cross'?'crosshair':'crosshair'}
+function chPaintTools(){
+ for(const b of document.querySelectorAll('#chTools [data-ind]'))
+  b.classList.toggle('on',!!CH.ind[b.getAttribute('data-ind')]);
+ for(const b of document.querySelectorAll('#chTools [data-tool]'))
+  b.classList.toggle('on',b.getAttribute('data-tool')===CH.tool);
+ const hint=$id('chHint');
+ if(hint){
+  const map={cross:'drag to pan · scroll to zoom',
+   hline:'click to place a horizontal line',
+   trend:'drag from start to end',rect:'drag a box',
+   fib:'drag from swing low to high',measure:'drag to measure the move'};
+  hint.textContent=map[CH.tool]||''}
+ const wrap=$id('chWrap');if(wrap)wrap.style.cursor=chCursor()}
+function chSetTool(t){
+ CH.tool=t;CH.pending=null;CH.preview=null;CH.measure=null;
+ chPaintTools();drawChart()}
+function chToggleInd(k){
+ if(k==='rsi'){CH.ind.rsi=!CH.ind.rsi;if(CH.ind.rsi)CH.ind.macd=false}
+ else if(k==='macd'){CH.ind.macd=!CH.ind.macd;if(CH.ind.macd)CH.ind.rsi=false}
+ else CH.ind[k]=!CH.ind[k];
+ chPaintTools();drawChart()}
+function chInitTools(){
+ for(const b of document.querySelectorAll('#chTools [data-ind]'))
+  b.onclick=function(){chToggleInd(this.getAttribute('data-ind'))};
+ for(const b of document.querySelectorAll('#chTools [data-tool]'))
+  b.onclick=function(){chSetTool(this.getAttribute('data-tool'))};
+ const clr=$id('chClearDraw');
+ if(clr)clr.onclick=function(){
+  CH.drawings[chDrawKey()]=[];chSaveDrawings();drawChart();
+  toast('drawings cleared',true)};
+ const full=$id('chFull');
+ if(full)full.onclick=function(){
+  const panel=$id('chPanel');
+  if(document.fullscreenElement){document.exitFullscreen().catch(function(){})}
+  else if(panel&&panel.requestFullscreen){
+   panel.requestFullscreen().catch(function(){})}
+  setTimeout(drawChart,120)};
+ chPaintTools()}
+function chInitTrade(){
+ const lotChips=$id('ctLotChips');
+ if(lotChips)lotChips.innerHTML=[0.01,0.05,0.1,0.5,1].map(function(v){
+  return '<button data-lot="'+v+'">'+v+'</button>'}).join('');
+ const qtyChips=$id('ctQtyChips');
+ if(qtyChips)qtyChips.innerHTML=[1,2,3,5].map(function(v){
+  return '<button data-qty="'+v+'">'+v+'x</button>'}).join('');
+ for(const b of document.querySelectorAll('.ct-step[data-lot]'))
+  b.onclick=function(){
+   const inp=$id('ctLot');
+   chSetLot(parseFloat((inp&&inp.value)||0)+parseFloat(this.getAttribute('data-lot')))};
+ for(const b of document.querySelectorAll('#ctLotChips [data-lot]'))
+  b.onclick=function(){chSetLot(parseFloat(this.getAttribute('data-lot')))};
+ for(const b of document.querySelectorAll('.ct-step[data-qty]'))
+  b.onclick=function(){
+   const inp=$id('ctQty');
+   chSetQty(parseInt((inp&&inp.value)||0,10)+parseInt(this.getAttribute('data-qty'),10))};
+ for(const b of document.querySelectorAll('#ctQtyChips [data-qty]'))
+  b.onclick=function(){chSetQty(parseInt(this.getAttribute('data-qty'),10))};
+ for(const b of document.querySelectorAll('#ctAccs button'))
+  b.onclick=function(){chSetAcc(this.getAttribute('data-acc'))};
+ const lot=$id('ctLot');
+ if(lot){lot.onchange=function(){chSetLot(this.value)};
+  lot.onkeydown=function(e){if(e.key==='Enter'){e.preventDefault();chSetLot(this.value)}}}
+ const qty=$id('ctQty');
+ if(qty){qty.onchange=function(){chSetQty(this.value)};
+  qty.onkeydown=function(e){if(e.key==='Enter'){e.preventDefault();chSetQty(this.value)}}}
+ const sell=$id('ctSell'),buy=$id('ctBuy');
+ if(sell)sell.onclick=function(){chTrade('SELL')};
+ if(buy)buy.onclick=function(){chTrade('BUY')};
+ const min=$id('ctMin');
+ if(min)min.onclick=function(){
+  const tw=$id('chTrade');if(!tw)return;
+  tw.classList.toggle('min');
+  this.textContent=tw.classList.contains('min')?'+':'−'};
+ const tw=$id('chTrade');
+ if(tw){
+  for(const ev of ['pointerdown','pointerup','pointermove','wheel','dblclick'])
+   tw.addEventListener(ev,function(e){e.stopPropagation()},{passive:false})}
+ chPaintTrade()}
+function chInit(){
+ const cv=$id('chCv'),wrap=$id('chWrap');
+ if(!cv||!wrap)return;
+ wrap.addEventListener('wheel',function(e){
+  e.preventDefault();
+  CH.zoom=Math.max(3,Math.min(42,CH.zoom*(e.deltaY>0?0.86:1.16)));
+  CH.follow=CH.offset===0;
+  drawChart()},{passive:false});
+ wrap.addEventListener('pointerdown',function(e){
+  const pt=chPoint(e);
+  CH.hover={x:pt.x,y:pt.y};
+  try{wrap.setPointerCapture(e.pointerId)}catch(err){}
+  if(CH.tool==='cross'){
+   CH_DRAG={mode:'pan',x:e.clientX,off:CH.offset};
+   wrap.style.cursor='grabbing';drawChart();return}
+  if(CH.tool==='hline'){
+   chDrawList().push({type:'hline',p:pt.p});
+   chSaveDrawings();drawChart();return}
+  if(CH.tool==='measure'){
+   CH_DRAG={mode:'measure',t1:pt.t,p1:pt.p};
+   CH.measure={t1:pt.t,p1:pt.p,t2:pt.t,p2:pt.p};
+   wrap.style.cursor='crosshair';drawChart();return}
+  CH_DRAG={mode:'draw',tool:CH.tool,t1:pt.t,p1:pt.p};
+  CH.pending={tool:CH.tool,t1:pt.t,p1:pt.p};
+  CH.preview={t:pt.t,p:pt.p};
+  wrap.style.cursor='crosshair';drawChart()});
+ wrap.addEventListener('pointermove',function(e){
+  const pt=chPoint(e);
+  CH.hover={x:pt.x,y:pt.y};
+  if(CH_DRAG&&CH_DRAG.mode==='draw'){
+   CH.preview={t:pt.t,p:pt.p};drawChart();return}
+  if(CH_DRAG&&CH_DRAG.mode==='measure'){
+   CH.measure={t1:CH_DRAG.t1,p1:CH_DRAG.p1,t2:pt.t,p2:pt.p};
+   drawChart();return}
+  if(CH_DRAG&&CH_DRAG.mode==='pan'){
+   const shift=Math.round((e.clientX-CH_DRAG.x)/Math.max(2,CH.zoom));
+   CH.offset=Math.max(0,CH_DRAG.off+shift);
+   CH.follow=CH.offset===0;drawChart();return}
+  drawChart()});
+ const end=function(){
+  if(CH_DRAG&&CH_DRAG.mode==='draw'&&CH.pending&&CH.preview){
+   const p=CH.preview;
+   const dx=Math.abs(chXForTime(p.t)-chXForTime(CH.pending.t1));
+   const dy=Math.abs(chYAt(p.p)-chYAt(CH.pending.p1));
+   if(dx>2||dy>2){
+    chDrawList().push({type:CH.pending.tool,t1:CH.pending.t1,
+     p1:CH.pending.p1,t2:p.t,p2:p.p});
+    chSaveDrawings()}}
+  if(CH_DRAG&&CH_DRAG.mode==='measure'&&CH.measure){
+   const m=CH.measure;
+   if(Math.abs(chXForTime(m.t2)-chXForTime(m.t1))<2&&
+      Math.abs(chYAt(m.p2)-chYAt(m.p1))<2)CH.measure=null}
+  CH.pending=null;CH.preview=null;CH_DRAG=null;
+  wrap.style.cursor=chCursor();drawChart()};
+ wrap.addEventListener('pointerup',end);
+ wrap.addEventListener('pointercancel',function(){
+  CH.pending=null;CH.preview=null;CH.measure=null;CH_DRAG=null;
+  wrap.style.cursor=chCursor();drawChart()});
+ wrap.addEventListener('pointerleave',function(){
+  if(CH_DRAG)return;
+  CH.hover=null;CH.hoverIdx=-1;
+  const b=CH.bars[CH.bars.length-1];
+  if(b)$id('chLegend').innerHTML=chLegendHTML(b,CH.bars.length-1);
+  drawChart()});
+ wrap.addEventListener('dblclick',function(){
+  CH.zoom=9;CH.offset=0;CH.follow=true;CH.measure=null;drawChart()});
+ window.addEventListener('resize',function(){drawChart()});
+ document.addEventListener('fullscreenchange',function(){setTimeout(drawChart,80)})}
+function chInitSym(){
+ const inp=$id('chSym');if(!inp)return;
+ const pick=function(){
+  const raw=String(inp.value||'').trim();
+  if(!raw)return;
+  const hit=(CH.syms||[]).find(function(s){
+   return String(s).toUpperCase()===raw.toUpperCase()});
+  const sym=hit||raw;
+  inp.value=sym;
+  if(sym===CH.symbol)return;
+  CH.symbol=sym;CH.bars=[];CH.hoverIdx=-1;CH.offset=0;CH.follow=true;
+  CH.pending=null;CH.preview=null;CH.measure=null;
+  chLoad(true)};
+ inp.addEventListener('change',pick);
+ inp.addEventListener('keydown',function(e){
+  if(e.key==='Enter'){e.preventDefault();pick()}})}
+chLoadDrawings();
+chInitSym();chInitTools();chInitTrade();chInit();chLoadSymbols();
+setInterval(function(){chLoad()},250);
+setInterval(function(){chLoadBook()},1500);
+"""
+
+
+def render_charts() -> str:
+    return render_template_string(CHARTS_TMPL, css=CSS, js=CHARTS_JS)

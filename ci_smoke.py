@@ -38,8 +38,10 @@ ROOT = Path(__file__).resolve().parent
 # path -> a string that only that page's rendered template contains
 PAGES = {
     "/": "MT5 TERMINAL - DASHBOARD",
+    "/accounts": "MT5 TERMINAL - ACCOUNTS",
     "/panel": "MT5 TERMINAL - PANEL",
     "/scheduled": "MT5 TERMINAL - SCHEDULED TRADES",
+    "/charts": "MT5 TERMINAL - CHARTS",
     "/factory": "MT5 TERMINAL - FACTORY",
 }
 
@@ -48,13 +50,24 @@ PAGES = {
 PAGE_NEEDLES = {
     "/panel": ["\u00b10.5 pips (1 total)", "EXECUTE STOPEXE",
                "NEWS TRADER", "newsTrade()", "FIXED POSITIONS", "FULL MARGIN",
-               "news-sizeopt full", "DECLINE"],
+               "news-sizeopt full", "DECLINE", "openStopModal",
+               "STOP ALL ", "allPosTable", "Open positions"],
+    # the integration engine moved off the panel onto its own page
+    "/accounts": ["Account Integration", "Saved accounts", "+ SAVE ACCOUNT",
+                  "engSlots", "engSaved"],
+    # candles are drawn locally from /api/charts (ms.py's live store);
+    # indicators/drawings and the in-chart trade ticket are static markup
+    "/charts": ["chart-tfs", "chCv", "/api/charts", "drawChart",
+                "chTrade", "ctSell", "ctBuy", "ctLot", "ctQty",
+                "data-ind=\"ema9\"", "data-tool=\"trend\"", "chClearDraw",
+                "EMA 9", "fib"],
 }
 
 # JSON endpoints the pages call on first paint; each must answer ok=true
 # (/health is checked separately - it reports {"status": "healthy"})
 APIS = ["/api/dashboard", "/api/panel", "/api/spots", "/api/accounts",
-        "/api/news/plans", "/api/news/events"]
+        "/api/news/plans", "/api/news/events",
+        "/api/charts/symbols", "/api/charts?symbol=EURUSD&tf=15&n=60"]
 
 
 def fetch(url: str, timeout: float = 10.0) -> tuple[int, bytes]:
@@ -118,6 +131,89 @@ def stopexe_defaults() -> None:
     assert lv["sell_price"] == 0.56846, lv
     assert lv["buy_sl"] == 0.56855, lv
     assert lv["sell_sl"] == 0.56867, lv
+
+
+def stopsl_defaults() -> None:
+    """STOP re-stops every open position of an account in one batch.
+
+    Price levels are absolute (same stop on every position of the pair),
+    pip levels follow the side (BUY below the bid, SELL above the ask),
+    a wrong-side level is refused rather than flipped, and a level inside
+    the broker's minimum distance is widened and reported as adjusted.
+    """
+    import executor
+    import monitor
+    import spot
+    import stopexe
+    import stopsl
+
+    rows = [
+        {"ticket": "111", "symbol": "XAUUSD", "side": "BUY",
+         "volume": "0.10", "open": "4000.00"},
+        {"ticket": "112", "symbol": "XAUUSD", "side": "SELL",
+         "volume": "0.10", "open": "4150.00"},
+        {"ticket": "113", "symbol": "USDJPY", "side": "BUY",
+         "volume": "0.10", "open": "156.000"},
+    ]
+    spots = {"XAUUSD": ("4100.50", "4100.70", "ci"),
+             "USDJPY": ("156.250", "156.253", "ci")}
+    levels = {"XAUUSD": {"digits": 2, "stops_level": 30,
+                         "freeze_level": 0},
+              "USDJPY": {"digits": 3, "stops_level": 0,
+                         "freeze_level": 0}}
+    monitor.read_positions = lambda inst: [dict(r) for r in rows]
+    spot.read_spots = lambda *a, **k: dict(spots)
+    stopexe.symbol_trade_levels = lambda symbol, account=None: dict(
+        levels[str(symbol).upper()])
+
+    plan = stopsl.build_plan(1, {"XAUUSD": {"mode": "pips", "value": 10},
+                                 "USDJPY": {"mode": "pips", "value": 10}})
+    by_ticket = {it["ticket"]: it for it in plan["plan"]}
+    assert by_ticket["111"]["sl"] == 4090.50, by_ticket["111"]
+    assert by_ticket["112"]["sl"] == 4110.70, by_ticket["112"]
+    assert by_ticket["113"]["sl"] == 156.150, by_ticket["113"]
+    assert all(it["pips"] == 10.0 for it in plan["plan"]), plan
+
+    plan = stopsl.build_plan(1, {"XAUUSD": {"mode": "price",
+                                            "value": 4050}})
+    by_ticket = {it["ticket"]: it for it in plan["plan"]}
+    assert by_ticket["111"]["ok"] and by_ticket["111"]["sl"] == 4050.0
+    assert not by_ticket["112"]["ok"], by_ticket["112"]
+    assert "above the live ask" in by_ticket["112"]["error"]
+
+    plan = stopsl.build_plan(1, {"XAUUSD": {"mode": "pips", "value": 0.1}})
+    tight = [it for it in plan["plan"] if it["ticket"] == "111"][0]
+    assert tight["adjusted"], tight
+    assert tight["sl"] == 4100.19, tight          # 30-point broker floor
+
+    calls = []
+
+    class Sender:
+        def send_batch(self, *cmds, timeout=None):
+            calls.append(cmds)
+            return [(True, f"{c[2]}|0.0|4100.50|4100.70") for c in cmds]
+
+    executor.sender_for = lambda account: Sender()
+    res = stopsl.apply_stops(1, {"XAUUSD": {"mode": "price", "value": 4050},
+                                 "USDJPY": {"mode": "pips", "value": 10}})
+    assert res["applied"] == 2 and res["failed"] == 1, res
+    assert len(calls) == 1 and len(calls[0]) == 2, calls
+    assert all(c[0] == "SLPOS" for c in calls[0]), calls
+
+    many = [dict(rows[0], ticket=str(200 + i)) for i in range(40)]
+    monitor.read_positions = lambda inst: [dict(r) for r in many]
+    calls.clear()
+    res = stopsl.apply_stops(1, {"XAUUSD": {"mode": "pips", "value": 5}})
+    assert [len(c) for c in calls] == [32, 8], [len(c) for c in calls]
+    assert res["applied"] == 40, res
+
+    class OldSender:
+        def send_batch(self, *cmds, timeout=None):
+            return [(False, "unknown cmd SLPOS")] * len(cmds)
+
+    executor.sender_for = lambda account: OldSender()
+    res = stopsl.apply_stops(1, {"XAUUSD": {"mode": "pips", "value": 5}})
+    assert res["applied"] == 0 and "v1.82" in res["detail"], res
 
 
 def marketexe_defaults() -> None:
@@ -696,6 +792,23 @@ def main() -> int:
             else:
                 print(f"OK   {path:<11} <- 200, {len(body)} bytes, rendered {marker!r}")
 
+        # The globe map is ~1.4 MB of JSON; it must ship gzipped (~140 KB)
+        # or the Factory page takes seconds to paint on a slow link.
+        try:
+            req = urllib.request.Request(
+                base + "/api/factory/map",
+                headers={"Accept-Encoding": "gzip"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                encoding = resp.headers.get("Content-Encoding")
+                compressed = len(resp.read())
+            assert encoding == "gzip", f"Content-Encoding {encoding!r}, expected gzip"
+            assert compressed < 400_000, (
+                f"compressed map is {compressed} bytes, expected < 400 KB")
+            print(f"OK   map gzip  <- {compressed} bytes compressed (raw ~1.4 MB)")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"factory map gzip: {exc}")
+            print(f"FAIL map gzip  <- {exc}", file=sys.stderr)
+
         for path in APIS:
             try:
                 code, body = fetch(base + path)
@@ -728,6 +841,14 @@ def main() -> int:
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"stopexe defaults: {exc}")
             print(f"FAIL stopexe   <- {exc}", file=sys.stderr)
+
+        try:
+            stopsl_defaults()
+            print("OK   stopsl    <- one level per pair moved onto every open "
+                  "position in one batch, broker floor respected")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"stopsl defaults: {exc}")
+            print(f"FAIL stopsl   <- {exc}", file=sys.stderr)
 
         try:
             marketexe_defaults()

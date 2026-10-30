@@ -1,6 +1,6 @@
 
 #property copyright "spot bridge"
-#property version   "1.81"
+#property version   "1.82"
 
 #define SPOT_FILE    "spots.csv"
 #define TRADES_FILE  "trades.csv"
@@ -9,6 +9,7 @@
 #define SYMBOLS_FILE "symbols.csv"
 #define EXEC_IN      "exec_in.csv"
 #define EXEC_OUT     "exec_out.csv"
+#define HIST_FILE    "hist.csv"
 #define EXEC_NEXT    "exec_next.txt"
 #define SPOT_DUMP_MS 50
 #define ASYNC_MAX    64
@@ -687,6 +688,10 @@ void DumpSpots()
    FileClose(handle);
   }
 
+// Open positions + the account header.  Row columns (v1.82):
+// ticket, symbol, side, volume, price_open, price_current, profit, swap,
+// magic, time, comment, sl, tp.  sl/tp ride at the END so readers that
+// predate the stop-loss panel keep parsing the first eleven fields.
 void DumpTrades()
   {
    int handle = FileOpen(TRADES_FILE, FILE_WRITE | FILE_CSV | FILE_ANSI | FILE_SHARE_READ, '\t');
@@ -729,6 +734,8 @@ void DumpTrades()
       double profit = PositionGetDouble(POSITION_PROFIT);
       double swap   = PositionGetDouble(POSITION_SWAP);
       long   msc    = PositionGetInteger(POSITION_TIME_MSC);
+      double vsl    = PositionGetDouble(POSITION_SL);
+      double vtp    = PositionGetDouble(POSITION_TP);
       string stype  = (type == POSITION_TYPE_SELL) ? "SELL" : "BUY";
        FileWrite(handle,
                  IntegerToString((long)ticket),
@@ -741,7 +748,9 @@ void DumpTrades()
                 DoubleToString(swap, 2),
                 IntegerToString(PositionGetInteger(POSITION_MAGIC)),
                 MscToTime(msc),
-                PositionGetString(POSITION_COMMENT));
+                PositionGetString(POSITION_COMMENT),
+                DoubleToString(vsl, dg),
+                DoubleToString(vtp, dg));
      }
    FileClose(handle);
   }
@@ -951,6 +960,58 @@ bool ConsumePending()
    return(did);
   }
 
+// The chart asks for base names (EURUSD) while the feed carries the
+// broker's variant (EURUSD.Z, XAUUSD247).  Exact name first, then the same
+// base before the suffix, preferring a tradeable variant so a chart never
+// lands on a disabled twin.
+string ResolveChartSymbol(string want)
+  {
+   if(SymbolSelect(want, true))
+      return want;
+   string up = want;
+   StringToUpper(up);
+   string base = up;
+   int dot = StringFind(base, ".");
+   if(dot > 0)
+      base = StringSubstr(base, 0, dot);
+   string best = "";
+   int total = SymbolsTotal(false);
+   for(int i = 0; i < total; i++)
+     {
+      string s = SymbolName(i, false);
+      string su = s;
+      StringToUpper(su);
+      string sb = su;
+      int d = StringFind(sb, ".");
+      if(d > 0)
+         sb = StringSubstr(sb, 0, d);
+      if(sb != base)
+         continue;
+      if(SymbolInfoInteger(s, SYMBOL_TRADE_MODE) != SYMBOL_TRADE_MODE_DISABLED)
+         return s;
+      if(best == "")
+         best = s;
+     }
+   if(best != "" && SymbolSelect(best, true))
+      return best;
+   return "";
+  }
+
+ENUM_TIMEFRAMES ChartPeriod(string tf)
+  {
+   if(tf == "1m")  return PERIOD_M1;
+   if(tf == "3m")  return PERIOD_M3;
+   if(tf == "5m")  return PERIOD_M5;
+   if(tf == "15m") return PERIOD_M15;
+   if(tf == "30m") return PERIOD_M30;
+   if(tf == "1h")  return PERIOD_H1;
+   if(tf == "2h")  return PERIOD_H2;
+   if(tf == "4h")  return PERIOD_H4;
+   if(tf == "1d")  return PERIOD_D1;
+   if(tf == "1w")  return PERIOD_W1;
+   return PERIOD_CURRENT;
+  }
+
 void ProcessExecIn()
   {
    for(int i = 0; i < 50; i++)
@@ -984,6 +1045,86 @@ void ExecuteLine(string line)
    if(cmd == "PING")
      {
       AppendOut(id, "OK", "pong " + IntegerToString((long)TimeLocal()));
+      return;
+     }
+
+   // HIST\t<symbol>\t<tf_label>\t[count]
+   // Deep candle history for the web chart.  MT5 already stores years of
+   // M1..W1 bars, so a chart asks for the window it needs instead of
+   // waiting for the 15 s live bars to accumulate (15m/1h/1d would
+   // otherwise stay empty for hours).  The window is written oldest-first
+   // to hist.csv: header sym/tf/count, then time,o,h,l,c,tick_volume.
+   // ms.py caches the result on disk, so a timeframe switch costs zero
+   // terminal round trips once the window is warm.
+   if(cmd == "HIST" && k >= 4)
+     {
+      string want = p[2];
+      string tf   = p[3];
+      StringToLower(tf);
+      int want_n = 1000;
+      if(k >= 5)
+         want_n = (int)StringToInteger(p[4]);
+      if(want_n < 50)
+         want_n = 50;
+      if(want_n > 5000)
+         want_n = 5000;
+
+      ENUM_TIMEFRAMES period = ChartPeriod(tf);
+      if(period == PERIOD_CURRENT)
+        {
+         AppendOut(id, "ERR", "bad tf " + tf);
+         return;
+        }
+      string sym = ResolveChartSymbol(want);
+      if(sym == "")
+        {
+         AppendOut(id, "ERR", "unknown symbol " + want);
+         return;
+        }
+
+      // A symbol MT5 has not built this series for makes CopyRates sit and
+      // wait for a download - and the exec loop is single threaded, so every
+      // other command (orders included) would queue behind it.  Ask the
+      // cheap question first and answer immediately when there is nothing.
+      int have = (int)SeriesInfoInteger(sym, period, SERIES_BARS_COUNT);
+      if(have <= 0)
+        {
+         AppendOut(id, "ERR", "no history " + sym + " " + tf);
+         return;
+        }
+
+      MqlRates rates[];
+      int n = CopyRates(sym, period, 0, MathMin(want_n, have), rates);
+      if(n <= 0)
+        {
+         AppendOut(id, "ERR", "no history " + sym + " " + tf);
+         return;
+        }
+      int dg = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      int h = FileOpen(HIST_FILE, FILE_WRITE | FILE_CSV | FILE_ANSI |
+                       FILE_SHARE_READ, '\t');
+      if(h == INVALID_HANDLE)
+        {
+         AppendOut(id, "ERR", "cannot write " + HIST_FILE);
+         return;
+        }
+      // header: symbol, timeframe, bar count, broker clock.  Bar times below
+      // are broker (server) time; the reader subtracts server-now - local-now
+      // so charts line up with the machine clock whatever the broker's TZ.
+      FileWrite(h, sym, tf, IntegerToString(n),
+                IntegerToString((long)TimeCurrent()));
+      for(int i = n - 1; i >= 0; i--)
+        {
+         FileWrite(h,
+                   MscToTime((long)rates[i].time * 1000),
+                   DoubleToString(rates[i].open, dg),
+                   DoubleToString(rates[i].high, dg),
+                   DoubleToString(rates[i].low, dg),
+                   DoubleToString(rates[i].close, dg),
+                   IntegerToString((int)rates[i].tick_volume));
+        }
+      FileClose(h);
+      AppendOut(id, "OK", sym + "|" + tf + "|" + IntegerToString(n));
       return;
      }
 
@@ -1347,6 +1488,94 @@ void ExecuteLine(string line)
                  IntegerToString((long)ticket) + "|" +
                  DoubleToString(mreq.sl, digits) + "|" +
                  DoubleToString(mreq.tp, digits));
+       return;
+      }
+
+    // SLPOS\tposition_ticket\tsl\t[tp]
+    // Move (or attach) the protective stop on an OPEN position with
+    // TRADE_ACTION_SLTP.  The panel's STOP button writes one SLPOS per
+    // open position of the account in ONE batch, so the whole book is
+    // re-stopped in a single drain instead of N round trips.
+    // A level on the WRONG side of the live price is refused, never
+    // flipped: a typo must not arm a stop one point from the market.  A
+    // protective level that sits inside the broker's stops/freeze level
+    // is widened to that minimum (same cushion as MODIFY), which is the
+    // level the ack reports back.
+    if(cmd == "SLPOS" && k >= 4)
+      {
+       ulong ticket = (ulong)StringToInteger(p[2]);
+       if(!PositionSelectByTicket(ticket))
+         {
+          AppendOut(id, "ERR", "no open position " + p[2]);
+          return;
+         }
+       string sym = PositionGetString(POSITION_SYMBOL);
+       long   ptype = PositionGetInteger(POSITION_TYPE);
+       double bid = SymbolInfoDouble(sym, SYMBOL_BID);
+       double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+       if(bid <= 0.0 || ask <= 0.0)
+         {
+          AppendOut(id, "ERR", "no quote for " + sym);
+          return;
+         }
+       int    digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+       double point  = SymbolInfoDouble(sym, SYMBOL_POINT);
+       double stops  = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * point;
+       double freeze = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_FREEZE_LEVEL) * point;
+       double mind   = MathMax(stops, freeze) + point;
+       double sl = NormalizeDouble(StringToDouble(p[3]), digits);
+       double tp = (k > 4)
+                   ? NormalizeDouble(StringToDouble(p[4]), digits)
+                   : PositionGetDouble(POSITION_TP);
+       if(sl <= 0.0)
+         {
+          AppendOut(id, "ERR", "stop must be above zero");
+          return;
+         }
+       if(ptype == POSITION_TYPE_BUY)
+         {
+          if(sl >= bid)
+            {
+             AppendOut(id, "ERR", "BUY stop " + DoubleToString(sl, digits) +
+                       " must sit BELOW the bid " + DoubleToString(bid, digits));
+             return;
+            }
+          if(bid - sl < mind)
+             sl = NormalizeDouble(bid - mind, digits);
+         }
+       else
+         {
+          if(sl <= ask)
+            {
+             AppendOut(id, "ERR", "SELL stop " + DoubleToString(sl, digits) +
+                       " must sit ABOVE the ask " + DoubleToString(ask, digits));
+             return;
+            }
+          if(sl - ask < mind)
+             sl = NormalizeDouble(ask + mind, digits);
+         }
+       MqlTradeRequest sreq;
+       MqlTradeResult  sres;
+       ZeroMemory(sreq);
+       ZeroMemory(sres);
+       sreq.action   = TRADE_ACTION_SLTP;
+       sreq.position = ticket;
+       sreq.symbol   = sym;
+       sreq.sl       = sl;
+       sreq.tp       = tp;
+       if(!OrderSend(sreq, sres) ||
+          (sres.retcode != TRADE_RETCODE_DONE &&
+           sres.retcode != TRADE_RETCODE_PLACED))
+         {
+          AppendOut(id, "ERR", "sltp retcode " +
+                    IntegerToString((long)sres.retcode) + " " + sres.comment);
+          return;
+         }
+       DumpTrades();
+       AppendOut(id, "OK", DoubleToString(sl, digits) + "|" +
+                 DoubleToString(tp, digits) + "|" +
+                 DoubleToString(bid, digits) + "|" +
+                 DoubleToString(ask, digits));
        return;
       }
 
