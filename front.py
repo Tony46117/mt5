@@ -4055,11 +4055,35 @@ const CH={symbol:'',tf:15,label:'15s',bars:[],digits:5,quote:null,
  tool:'cross',drawings:{},pending:null,preview:null,measure:null,
  acc:1,lot:0.01,qty:1,book:null,busy:false,calc:null,layout:null,
  sig:'',legendHTML:'',
- fb:{text:'',kind:'',ts:0}};
+ fb:{text:'',kind:'',ts:0},pmul:1,pshift:0};
 const TV={bg:'#131722',grid:'#1e222d',text:'#b2b5be',dim:'#787b86',
  up:'#26a69a',down:'#ef5350',cross:'#758696',last:'#2962ff',
  border:'#2a2e39',label:'#d1d4dc',draw:'#f0b90b'};
 let CH_PENDING=false,CH_REQ=0,CH_DRAG=null,CH_CLOSING=false,CH_RAF=0;
+const CH_SET_KEY='mt5.chart.settings.v1';
+const CH_TOOLS=['cross','hline','trend','rect','fib','measure'];
+let CH_SAVE_T=0,CH_BOOK_SIG='';
+function chClamp(v,a,b){return Math.max(a,Math.min(b,v))}
+function chSaveSettings(){
+ try{localStorage.setItem(CH_SET_KEY,JSON.stringify({symbol:CH.symbol,tf:CH.tf,
+  acc:CH.acc,lot:CH.lot,qty:CH.qty,ind:CH.ind,tool:CH.tool,zoom:CH.zoom,
+  pmul:CH.pmul,pshift:CH.pshift}))}
+ catch(e){}}
+function chSaveSoon(){clearTimeout(CH_SAVE_T);CH_SAVE_T=setTimeout(chSaveSettings,250)}
+function chLoadSettings(){
+ try{const s=JSON.parse(localStorage.getItem(CH_SET_KEY)||'{}')||{};
+  if(s.symbol)CH.symbol=String(s.symbol);
+  if(+s.tf>0)CH.tf=+s.tf;
+  if(+s.acc===2)CH.acc=2;
+  if(+s.lot>0)CH.lot=chClamp(+s.lot,0.01,100);
+  if(+s.qty>0)CH.qty=chClamp(Math.round(+s.qty),1,50);
+  if(s.ind&&typeof s.ind==='object')
+   for(const k in CH.ind)if(typeof s.ind[k]==='boolean')CH.ind[k]=s.ind[k];
+  if(CH_TOOLS.indexOf(s.tool)>=0)CH.tool=s.tool;
+  if(+s.zoom>0)CH.zoom=chClamp(+s.zoom,3,42);
+  if(+s.pmul>0)CH.pmul=chClamp(+s.pmul,0.2,20);
+  if(typeof s.pshift==='number'&&isFinite(s.pshift))CH.pshift=chClamp(s.pshift,-5,5);
+ }catch(e){}}
 function chNum(v){const d=Math.max(0,Math.min(8,+CH.digits||5));
  return Number(v).toLocaleString('en-US',{minimumFractionDigits:d,
   maximumFractionDigits:d})}
@@ -4163,8 +4187,8 @@ function chPaintTfs(){
  for(const b of box.querySelectorAll('button'))
   b.onclick=function(){chSetTf(+this.getAttribute('data-tf'))}}
 function chSetTf(tf){
- if(+tf===+CH.tf)return;
- CH.tf=+tf;CH.offset=0;CH.follow=true;CH.pending=null;CH.preview=null;
+ if(+tf===+CH.tf)return;  CH.tf=+tf;CH.offset=0;CH.follow=true;CH.pending=null;CH.preview=null;
+ chSaveSoon();
  CH.measure=null;CH.hoverIdx=-1;
  CH.bars=[];  // never paint the old timeframe's candles under the new label
  const m=(CH.tfs||[]).find(function(x){return +x[1]===+tf});
@@ -4248,7 +4272,9 @@ async function chLoad(force){
   CH.history=j.history||{pending:false,loaded:false,bars:0};
   if((j.tfs||[]).length&&!CH.tfs.length){CH.tfs=j.tfs;chPaintTfs()}
   if(!CH.symbol&&j.symbol){CH.symbol=j.symbol;$id('chSym').value=j.symbol}
-  CH.err=0;chCalc();chPaintMeta();
+  CH.err=0;chPaintMeta();
+  const tm=CH.tfs.find(function(x){return +x[1]===+CH.tf});
+  if(tm)CH.label=tm[0];
   /* Repaint only when the candles actually changed.  The 250 ms poll hits
      an unchanged payload most of the time, and repainting an identical
      chart four times a second is pure flicker and wasted canvas work.  A
@@ -4256,7 +4282,7 @@ async function chLoad(force){
   const last=CH.bars.length?CH.bars[CH.bars.length-1]:null;
   const sig=CH.symbol+'|'+CH.tf+'|'+CH.bars.length+'|'+
    (last?last.t+'|'+last.c+'|'+last.h+'|'+last.l:'');
-  if(sig!==CH.sig||!CH.layout){CH.sig=sig;drawChart()}
+  if(sig!==CH.sig||!CH.layout){CH.sig=sig;chCalc();drawChart()}
  }catch(e){if(req===CH_REQ)chFail(e.message)}
  finally{clearTimeout(abort);CH.loading=false;
   if(CH_PENDING){CH_PENDING=false;chLoad(true)}}}
@@ -4575,9 +4601,13 @@ function drawChart(){
  if(CH.ind.vwap)inc(CH.calc.vwap);
  if(CH.ind.bb){inc(CH.calc.bb.up);inc(CH.calc.bb.lo)}
  if(!isFinite(lo)||!isFinite(hi))return;
- if(hi-lo<1e-9){const m=Math.max(Math.abs(hi)*0.0002,1e-9);hi+=m;lo-=m}
- const room=(hi-lo)*0.08;hi+=room;lo-=room;
- const xAt=function(i){return drawW-bw*(count-1-i)-bw/2};
+ if(hi-lo<1e-9){const m=Math.max(Math.abs(hi)*0.0002,1e-9);hi+=m;lo-=m}  const room=(hi-lo)*0.08;hi+=room;lo-=room;
+  const rng0=hi-lo;
+  /* manual price scale: pmul stretches/shrinks the visible range, pshift
+     moves it up/down as a fraction of the range.  1 / 0 = auto fit */
+  const mid0=(hi+lo)/2+CH.pshift*rng0,half0=rng0/2*CH.pmul;
+  hi=mid0+half0;lo=mid0-half0;
+  const xAt=function(i){return drawW-bw*(count-1-i)-bw/2};
  const yAt=function(p){return padT+(hi-p)/(hi-lo)*priceH};
  const L={W:W,H:H,padR:padR,padB:padB,padT:padT,plotW:plotW,drawW:drawW,
   priceH:priceH,volH:volH,oscH:oscH,volTop:volTop,oscTop:oscTop,
@@ -4735,17 +4765,17 @@ function chPaintTrade(){
   cbtn.classList.toggle('off',cbtn.disabled)}}
 function chSetAcc(n){
  CH.acc=+n===2?2:1;
- chPaintTrade();chLoadBook();drawChart()}
+ chSaveSoon();chPaintTrade();chLoadBook();drawChart()}
 function chSetLot(v){
  v=parseFloat(v);
  if(!isFinite(v))v=0.01;
  v=Math.max(0.01,Math.min(100,Math.round(v*100)/100));
- CH.lot=v;chPaintTrade()}
+ CH.lot=v;chSaveSoon();chPaintTrade()}
 function chSetQty(v){
  v=parseInt(v,10);
  if(!isFinite(v))v=1;
  v=Math.max(1,Math.min(50,v));
- CH.qty=v;chPaintTrade()}
+ CH.qty=v;chSaveSoon();chPaintTrade()}
 async function chTrade(side){
  if(CH.busy)return;
  const lot=+CH.lot,qty=+CH.qty;
@@ -4788,7 +4818,12 @@ async function chCloseAll(){
   toast('close failed: '+e.message,false)
  }finally{CH_CLOSING=false;chPaintTrade()}}
 async function chLoadBook(){
- try{const j=await api('/api/panel');CH.book=j;chPaintTrade();drawChart()}
+ try{const j=await api('/api/panel');CH.book=j;
+  /* the position overlay only changes when the book does; redrawing the
+     whole canvas every 1.5 s for an unchanged book was wasted work */
+  const sig=JSON.stringify((j&&j.accounts)||{});
+  const changed=sig!==CH_BOOK_SIG;CH_BOOK_SIG=sig;
+  chPaintTrade();if(changed)drawChart()}
  catch(e){}}
 function chCursor(){return CH.tool==='cross'?'crosshair':'crosshair'}
 function chPaintTools(){
@@ -4806,12 +4841,12 @@ function chPaintTools(){
  const wrap=$id('chWrap');if(wrap)wrap.style.cursor=chCursor()}
 function chSetTool(t){
  CH.tool=t;CH.pending=null;CH.preview=null;CH.measure=null;
- chPaintTools();drawChart()}
+ chSaveSoon();chPaintTools();drawChart()}
 function chToggleInd(k){
  if(k==='rsi'){CH.ind.rsi=!CH.ind.rsi;if(CH.ind.rsi)CH.ind.macd=false}
  else if(k==='macd'){CH.ind.macd=!CH.ind.macd;if(CH.ind.macd)CH.ind.rsi=false}
  else CH.ind[k]=!CH.ind[k];
- chPaintTools();drawChart()}
+ chSaveSoon();chPaintTools();drawChart()}
 function chInitTools(){
  for(const b of document.querySelectorAll('#chTools [data-ind]'))
   b.onclick=function(){chToggleInd(this.getAttribute('data-ind'))};
@@ -4880,15 +4915,27 @@ function chDrawSoon(){
 function chInit(){
  const cv=$id('chCv'),wrap=$id('chWrap');
  if(!cv||!wrap)return;
+ /* price axis: drag up/down to stretch the scale, wheel over it to zoom
+   the scale, drag while holding shift is not needed - the axis itself is
+   the handle. double-click resets to auto fit */
+ const axisX=function(e){const r=wrap.getBoundingClientRect();return e.clientX-r.left};
+ const onAxis=function(x){const L=CH.layout;return !!L&&x>=L.plotW};
  wrap.addEventListener('wheel',function(e){
+  if(onAxis(axisX(e))){
+   e.preventDefault();
+   CH.pmul=chClamp(CH.pmul*(e.deltaY>0?1.12:0.89),0.2,20);
+   chSaveSoon();chDrawSoon();return}
   e.preventDefault();
   CH.zoom=Math.max(3,Math.min(42,CH.zoom*(e.deltaY>0?0.86:1.16)));
   CH.follow=CH.offset===0;
-  chDrawSoon()},{passive:false});
+  chSaveSoon();chDrawSoon()},{passive:false});
  wrap.addEventListener('pointerdown',function(e){
   const pt=chPoint(e);
   CH.hover={x:pt.x,y:pt.y};
   try{wrap.setPointerCapture(e.pointerId)}catch(err){}
+  if(onAxis(pt.x)){
+   CH_DRAG={mode:'axis',y:e.clientY,mul:CH.pmul,shift:CH.pshift};
+   wrap.style.cursor='ns-resize';return}
   if(CH.tool==='cross'){
    CH_DRAG={mode:'pan',x:e.clientX,off:CH.offset};
    wrap.style.cursor='grabbing';drawChart();return}
@@ -4906,6 +4953,10 @@ function chInit(){
  wrap.addEventListener('pointermove',function(e){
   const pt=chPoint(e);
   CH.hover={x:pt.x,y:pt.y};
+  if(CH_DRAG&&CH_DRAG.mode==='axis'){
+   const dy=(e.clientY-CH_DRAG.y)/Math.max(60,CH.layout?CH.layout.priceH:200);
+   CH.pmul=chClamp(CH_DRAG.mul*Math.pow(2,dy*2),0.2,20);
+   chSaveSoon();chDrawSoon();return}
   if(CH_DRAG&&CH_DRAG.mode==='draw'){
    CH.preview={t:pt.t,p:pt.p};chDrawSoon();return}
   if(CH_DRAG&&CH_DRAG.mode==='measure'){
@@ -4942,11 +4993,15 @@ function chInit(){
   if(b)$id('chLegend').innerHTML=chLegendHTML(b,CH.bars.length-1);
   drawChart()});
  wrap.addEventListener('dblclick',function(){
-  CH.zoom=9;CH.offset=0;CH.follow=true;CH.measure=null;drawChart()});
+  const L=CH.layout;
+  const x=CH.hover?CH.hover.x:-1;
+  if(L&&x>=L.plotW){CH.pmul=1;CH.pshift=0;chSaveSoon();drawChart();return}
+  CH.zoom=9;CH.offset=0;CH.follow=true;CH.measure=null;chSaveSoon();drawChart()});
  window.addEventListener('resize',function(){chDrawSoon()});
  document.addEventListener('fullscreenchange',function(){setTimeout(drawChart,80)})}
 function chInitSym(){
  const inp=$id('chSym');if(!inp)return;
+ if(CH.symbol)inp.value=CH.symbol;
  const pick=function(){
   const raw=String(inp.value||'').trim();
   if(!raw)return;
@@ -4956,12 +5011,13 @@ function chInitSym(){
   inp.value=sym;
   if(sym===CH.symbol)return;
   CH.symbol=sym;CH.bars=[];CH.hoverIdx=-1;CH.offset=0;CH.follow=true;
+  CH.pmul=1;CH.pshift=0;chSaveSoon();
   CH.pending=null;CH.preview=null;CH.measure=null;
   chLoad(true)};
  inp.addEventListener('change',pick);
  inp.addEventListener('keydown',function(e){
   if(e.key==='Enter'){e.preventDefault();pick()}})}
-chLoadDrawings();
+chLoadDrawings();chLoadSettings();
 chInitSym();chInitTools();chInitTrade();chInit();chLoadSymbols();
 /* nothing is watching a hidden tab: stop the 250 ms candle poll and the
    1.5 s position poll, then refresh both the moment it is shown again */
