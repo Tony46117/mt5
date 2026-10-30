@@ -2687,7 +2687,6 @@ async function engSavedLogin(login,t){
  await engAct('/api/engine/login',{terminal:t,login:login,
   password:'',server:''})}
 async function engSavedDel(login){
- if(!confirm('Forget saved account '+login+'? (terminals keep running)'))return;
  const j=await engAct('/api/engine/forget',{login:login});
  if(j)engPollSaved()}
 function engToggleSave(hide){
@@ -3097,7 +3096,6 @@ function toggleFired(){
   renderFired();
 }
 async function clearHistory(){
-  if(!confirm('Wipe the fired log and remove OFF schedules? Active schedules are kept.'))return;
   try{const j=await post('/api/history/clear',{});
    toast(j.detail||('cleared '+j.deleted+' rows'),true);refresh()}
   catch(e){toast(e.message,false)}}
@@ -3124,7 +3122,6 @@ $id('modalBg').addEventListener('click',function(e){
     was lost - so they opened the modal and saved AGAIN (duplicate). */
  if(e.target===this&&!SCHED_SAVING)closeModal()});
 async function delSchedule(id){
-  if(!confirm('Delete schedule #'+id+'? This removes it for good.'))return;
   try{await post('/api/schedule/delete',{id:id,hard:true});
   toast('schedule #'+id+' deleted',true);refresh()}catch(e){toast(e.message,false)}}
 function fillSpSymbols(){
@@ -4805,7 +4802,6 @@ async function chCloseAll(){
  if(CH_CLOSING)return;
  const ps=chAccPositions();
  if(!ps.length){chFb('nothing open on A'+CH.acc,'err');return}
- if(!confirm('Close all '+ps.length+' position(s) on account '+CH.acc+'?'))return;
  CH_CLOSING=true;
  chFb('closing '+ps.length+' position(s) on A'+CH.acc+'...','');
  try{
