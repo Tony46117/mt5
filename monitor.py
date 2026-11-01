@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import sys
 import threading
@@ -521,27 +522,66 @@ def run(once: bool, interval: float, restart: int | None) -> int:
     if once:
         print(build_frame(monitors))
         return 0
-    prev_lines: list[str] = []
-    size = None
     try:
-        sys.stdout.write("\033[?25l")
-        while True:
-            frame = build_frame(monitors)
-            lines = frame.split("\n")
-            # a resize leaves stale characters behind: repaint from scratch
-            new_size = shutil.get_terminal_size((100, 40))
-            if new_size != size:
-                size, prev_lines = new_size, []
-            if lines != prev_lines:
-                sys.stdout.write("".join(_paint(lines, prev_lines)))
-                sys.stdout.flush()
-                prev_lines = lines
-            time.sleep(max(interval, 0.02))
+        _watch(monitors, interval)
     except KeyboardInterrupt:
         sys.stdout.write("\033[?25h\nbye!\n")
     finally:
         sys.stdout.write("\033[?25h\n")
     return 0
+
+def _watch(monitors: dict[int, Monitor], interval: float) -> None:
+    """Redraw loop: stop the terminal still and only repaint what moved."""
+    prev_lines: list[str] = []
+    size = None
+    sys.stdout.write("\033[?25l")
+    while True:
+        frame = build_frame(monitors)
+        # a resize leaves stale characters behind: repaint from scratch
+        new_size = shutil.get_terminal_size((100, 40))
+        if new_size != size:
+            size, prev_lines = new_size, []
+        # clip to the window: a line wider than the terminal wraps, and a
+        # wrapped line scrolls the whole frame on every single repaint
+        lines = [_fit(line, max(new_size.columns, 20))
+                 for line in frame.split("\n")]
+        if lines != prev_lines:
+            body = "".join(_paint(lines, prev_lines))
+            if body:
+                # ONE write per tick, inside synchronized output (DEC 2026):
+                # terminals that support it apply the batch atomically, so a
+                # frame can never be seen half-drawn.  Others ignore it.
+                sys.stdout.write("\033[?2026h" + body + "\033[?2026l")
+                sys.stdout.flush()
+            prev_lines = lines
+        time.sleep(max(interval, 0.02))
+
+_ANSI_RE = re.compile(r"\033\[[0-9;?]*[A-Za-z]")
+
+def _fit(line: str, width: int) -> str:
+    """Clip a coloured line to `width` visible columns, escapes intact."""
+    if width <= 0:
+        return ""
+    out: list[str] = []
+    visible = 0
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\033":
+            m = _ANSI_RE.match(line, i)
+            if m:
+                out.append(m.group())
+                i = m.end()
+                continue
+            i += 1
+            continue
+        if visible >= width:
+            out.append(RESET)
+            break
+        out.append(ch)
+        visible += 1
+        i += 1
+    return "".join(out)
 
 def _paint(lines: list[str], prev: list[str]) -> list[str]:
     """Cursor-move to each line that changed and rewrite just that line.
