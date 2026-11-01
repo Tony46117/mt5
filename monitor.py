@@ -33,6 +33,11 @@ SEP = "=" * 100
 TERM_TTL_S = 2.0
 # Closes the monitor saw itself, kept per day across restarts.
 CLOSED_MAX = 200
+# How often the SCREEN may be repainted (data is still polled every
+# --interval).  A table of prices that changes ten times a second reads as
+# flicker even when nothing is redrawn wrongly; top/htop-style tools repaint
+# about twice a second instead.
+DEFAULT_REFRESH_S = 0.5
 
 def f(v: str) -> float:
     try:
@@ -469,7 +474,8 @@ def _wait_bridges(insts: tuple[int, ...], timeout: float) -> dict[int, bool]:
         t.join()
     return res
 
-def run(once: bool, interval: float, restart: int | None) -> int:
+def run(once: bool, interval: float, restart: int | None,
+        refresh: float = DEFAULT_REFRESH_S) -> int:
     log.info("MT5 DUAL ACCOUNT MONITOR starting - account1 + account2, one screen, strict identity")
 
     if not once:
@@ -523,38 +529,56 @@ def run(once: bool, interval: float, restart: int | None) -> int:
         print(build_frame(monitors))
         return 0
     try:
-        _watch(monitors, interval)
+        _watch(monitors, interval, refresh)
     except KeyboardInterrupt:
         sys.stdout.write("\033[?25h\nbye!\n")
     finally:
         sys.stdout.write("\033[?25h\n")
     return 0
 
-def _watch(monitors: dict[int, Monitor], interval: float) -> None:
-    """Redraw loop: stop the terminal still and only repaint what moved."""
+def _watch(monitors: dict[int, Monitor], interval: float,
+           refresh: float = DEFAULT_REFRESH_S) -> None:
+    """Poll at `interval`, repaint at most every `refresh` seconds."""
     prev_lines: list[str] = []
     size = None
+    last_paint = 0.0
     sys.stdout.write("\033[?25l")
     while True:
         frame = build_frame(monitors)
-        # a resize leaves stale characters behind: repaint from scratch
+        now = time.monotonic()
         new_size = shutil.get_terminal_size((100, 40))
-        if new_size != size:
+        resized = new_size != size
+        if resized:
+            # a resize leaves stale characters behind: repaint from scratch
             size, prev_lines = new_size, []
-        # clip to the window: a line wider than the terminal wraps, and a
-        # wrapped line scrolls the whole frame on every single repaint
-        lines = [_fit(line, max(new_size.columns, 20))
-                 for line in frame.split("\n")]
-        if lines != prev_lines:
+        lines = _layout(frame, new_size)
+        if lines != prev_lines and (resized or now - last_paint >= refresh):
             body = "".join(_paint(lines, prev_lines))
             if body:
-                # ONE write per tick, inside synchronized output (DEC 2026):
-                # terminals that support it apply the batch atomically, so a
-                # frame can never be seen half-drawn.  Others ignore it.
+                # ONE write per repaint, inside synchronized output (DEC
+                # 2026): supporting terminals apply the batch atomically, so
+                # a frame is never visible half-drawn.  Others ignore it.
                 sys.stdout.write("\033[?2026h" + body + "\033[?2026l")
                 sys.stdout.flush()
             prev_lines = lines
+            last_paint = now
         time.sleep(max(interval, 0.02))
+
+def _layout(frame: str, size) -> list[str]:
+    """Clip a frame to the window so nothing wraps or scrolls.
+
+    A line wider than the terminal wraps, and a frame taller than the
+    terminal makes the next absolute write scroll the screen - both shuffle
+    every other line while you are looking at it.
+    """
+    cols = max(size.columns, 20)
+    lines = [_fit(line, cols) for line in frame.split("\n")]
+    rows = max(size.lines, 5)
+    if len(lines) > rows:
+        hidden = len(lines) - (rows - 1)
+        marker = _fit(f"{DIM}... +{hidden} more line(s){RESET}", cols)
+        lines = lines[:rows - 1] + [marker]
+    return lines
 
 _ANSI_RE = re.compile(r"\033\[[0-9;?]*[A-Za-z]")
 
@@ -611,6 +635,8 @@ def main() -> int:
                     help="restart terminal N (0 = both) to re-attach the EA")
     ap.add_argument("--interval", type=float, default=0.1,
                     help="poll seconds (default 0.1)")
+    ap.add_argument("--refresh", type=float, default=DEFAULT_REFRESH_S,
+                    help="screen repaint seconds (default 0.5)")
     args = ap.parse_args()
 
     if sys.version_info < (3, 10):
@@ -619,7 +645,8 @@ def main() -> int:
         sys.exit(check())
     if args.setup2:
         sys.exit(setup2())
-    sys.exit(run(args.once, args.interval, args.restart))
+    sys.exit(run(args.once, args.interval, args.restart,
+                 max(args.refresh, 0.05)))
 
 if __name__ == "__main__":
     raise SystemExit(main())
