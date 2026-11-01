@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 import threading
 import time
@@ -26,24 +27,20 @@ TRADE_MODES = {0: "demo", 1: "contest", 2: "real"}
 
 SEP = "=" * 100
 
+# A resolved terminal binding is reused this long.  scan_terminals() globs
+# the prefix and stats every candidate tree, and the monitor runs at 10 Hz.
+TERM_TTL_S = 2.0
+# Closes the monitor saw itself, kept per day across restarts.
+CLOSED_MAX = 200
+
 def f(v: str) -> float:
     try:
         return float(v)
     except (ValueError, TypeError):
         return 0.0
 
-def read_positions(inst: int) -> list[dict]:
-    login = read_accounts().get(inst, {}).get("login", "")
-    term = pick_terminal(login) if login else None
-    if not term:
-        return []
-    try:
-        raw = term["trades_path"].read_text(encoding="cp1252", errors="replace")
-    except OSError:
-        return []
-    head = read_header(term["trades_path"])
-    if not head or head.get("login") != login:
-        return []
+def parse_trades(raw: str) -> list[dict]:
+    """Positions from a trades.csv body (tab separated, EA v1.20+)."""
     rows: list[dict] = []
     for line in raw.splitlines():
         parts = [p.strip() for p in line.split("\t")]
@@ -61,6 +58,36 @@ def read_positions(inst: int) -> list[dict]:
                 "tp": parts[12] if len(parts) > 12 else "",
             })
     return rows
+
+def read_positions(inst: int) -> list[dict]:
+    login = read_accounts().get(inst, {}).get("login", "")
+    term = pick_terminal(login) if login else None
+    if not term:
+        return []
+    try:
+        raw = term["trades_path"].read_text(encoding="cp1252", errors="replace")
+    except OSError:
+        return []
+    head = read_header(term["trades_path"])
+    if not head or head.get("login") != login:
+        return []
+    return parse_trades(raw)
+
+def _state_get(key: str, default):
+    """A monitor value persisted across restarts (CLI monitor often restarts)."""
+    try:
+        import database as db
+        v = db.kv_get(f"monitor_{key}")
+        return v if v is not None else default
+    except Exception:
+        return default
+
+def _state_set(key: str, value) -> None:
+    try:
+        import database as db
+        db.kv_set(f"monitor_{key}", value)
+    except Exception:
+        pass
 
 def account_info(inst: int) -> dict:
     login = read_accounts().get(inst, {}).get("login", "")
@@ -97,6 +124,16 @@ class Monitor:
         self.prev_bal = self.prev_eq = None
         self.prev_mtime = 0.0
         self.last_head: dict = {}
+        # parsed trades.csv, reused while the file is unchanged
+        self._rows: list[dict] | None = None
+        self._stamp: tuple[int, int] | None = None
+        self._term: dict | None = None
+        self._term_at = 0.0
+        # tickets open at the previous poll -> detected closes
+        self._seen: dict[str, dict] = {}
+        self._closed: list[dict] | None = None
+        self._closed_day = ""
+        self._day_state: dict | None = None
 
     def acc_env(self) -> dict:
         return read_accounts().get(self.account_no, {})
@@ -140,42 +177,109 @@ class Monitor:
                      f"python monitor.py --setup2), or:  python monitor.py --restart 2{RESET}")
         return "\n".join(lines)
 
+    def _term_for(self, login: str) -> dict | None:
+        """Terminal that publishes `login`, re-resolved every TERM_TTL_S.
+
+        The identity check still runs on every frame, so a terminal that
+        switches account is caught even inside the cache window.
+        """
+        now = time.monotonic()
+        if self._term is not None and now - self._term_at < TERM_TTL_S:
+            return self._term
+        term = pick_terminal(login) if login else None
+        if term is not self._term:
+            self._rows = None
+            self._stamp = None
+        self._term = term
+        self._term_at = now
+        return term
+
     def load(self) -> tuple[dict, list[dict], float, str]:
         login = self.acc_env().get("login", "")
-        term = pick_terminal(login) if login else None
+        term = self._term_for(login)
         if not term:
             return {}, [], 0.0, "unverified"
+        path = term["trades_path"]
         try:
-            mtime = term["trades_path"].stat().st_mtime
-            raw = term["trades_path"].read_text(encoding="cp1252", errors="replace")
+            st = path.stat()
         except OSError:
             return {}, [], 0.0, "unverified"
-        head = read_header(term["trades_path"])
-        if not head and not raw.strip():
+        mtime = st.st_mtime
+        stamp = (st.st_mtime_ns, st.st_size)
+        if stamp == self._stamp and self._rows is not None:
+            # unchanged file: one stat per poll instead of a full re-read
+            # and re-parse of trades.csv ten times a second
             head = self.last_head
-        self.last_head = head or self.last_head
-        status = self.identity_status(head or self.last_head)
+        else:
+            try:
+                raw = path.read_text(encoding="cp1252", errors="replace")
+            except OSError:
+                return {}, [], 0.0, "unverified"
+            head = read_header(path)
+            if not head and not raw.strip():
+                head = self.last_head
+            self.last_head = head or self.last_head
+            self._rows = parse_trades(raw)
+            self._stamp = stamp
+        head = head or self.last_head
+        status = self.identity_status(head)
         if self.strict_identity and status != "verified":
             return head, [], mtime, status
-        rows: list[dict] = []
-        for line in raw.splitlines():
-            parts = [p.strip() for p in line.split("\t")]
-            if len(parts) >= 2 and parts[0] == "NONE":
-                continue
-            if len(parts) >= 11:
-                rows.append({
-                    "ticket": parts[0], "symbol": parts[1], "side": parts[2],
-                    "volume": parts[3], "open": parts[4], "cur": parts[5],
-                    "pl": parts[6], "swap": parts[7], "magic": parts[8],
-                    "time": parts[9], "comment": parts[10],
-                    "sl": parts[11] if len(parts) > 11 else "",
-                    "tp": parts[12] if len(parts) > 12 else "",
-                })
-        return head, rows, mtime, status
+        return head, self._rows or [], mtime, status
+
+    def closed_today(self) -> list[dict]:
+        """Positions this monitor saw close today (persisted)."""
+        today = dt.date.today().isoformat()
+        if self._closed is None or self._closed_day != today:
+            state = _state_get(f"closed_{self.inst}", {})
+            rows = state.get("rows") if state.get("day") == today else []
+            self._closed = list(rows or [])
+            self._closed_day = today
+        return self._closed
+
+    def _record_closed(self, gone: list[dict]) -> None:
+        if not gone:
+            return
+        rows = self.closed_today()
+        now = dt.datetime.now().strftime("%H:%M:%S")
+        for r in gone:
+            rows.append({"ticket": r["ticket"], "symbol": r["symbol"],
+                         "side": r["side"], "lot": r.get("volume", "0"),
+                         "net": round(f(r["pl"]) + f(r["swap"]), 2),
+                         "time": now})
+        del rows[:-CLOSED_MAX]
+        _state_set(f"closed_{self.inst}", {"day": self._closed_day, "rows": rows})
+
+    def realized(self, head: dict) -> float | None:
+        """Closed P/L since today's first read, or None without a balance.
+
+        The broker's own balance is the authority: balance minus the balance
+        at the day's first read is the closed P/L with swap and commission
+        already in it - including trades that closed while no monitor was
+        running.  Net then adds the floating P/L to it, so the header and the
+        position table can never disagree.
+        """
+        bal = f(head.get("balance", ""))
+        if not head or not bal:
+            return None
+        today = dt.date.today().isoformat()
+        if self._day_state is None:
+            self._day_state = _state_get(f"day_{self.inst}", {}) or {}
+        state = self._day_state
+        if state.get("day") != today or not f(state.get("balance", "")):
+            state = {"day": today, "balance": bal}
+            self._day_state = state
+            _state_set(f"day_{self.inst}", state)
+        return bal - f(state["balance"])
 
     def detect_changes(self, head: dict, trades: list[dict], mtime: float) -> bool:
         changed = False
-        tickets = {t["ticket"] for t in trades}
+        seen = {t["ticket"]: t for t in trades}
+        # a ticket that was open last poll and is gone now has closed: keep
+        # its last floating P/L as the trade's realized result
+        self._record_closed([r for t, r in self._seen.items() if t not in seen])
+        self._seen = seen
+        tickets = set(seen)
         if self.prev_tickets is None:
             self.prev_tickets = tickets
         elif tickets != self.prev_tickets:
@@ -206,15 +310,24 @@ class Monitor:
 
         age = time.time() - mtime if mtime else 999
         stale = age > 2.0
+        # a millisecond-accurate age changed the whole line ten times a
+        # second; "live" only flips when the feed actually goes stale
         link = (f"{RED}STALE ({age:.0f}s - EA not writing, try --restart {self.inst}){RESET}"
-                if stale else f"{DIM}live ({age*1000:.0f} ms old){RESET}")
+                if stale else f"{DIM}live{RESET}")
 
         bal, eq = self.prev_bal or 0.0, self.prev_eq or 0.0
         pl = self.prev_pl or 0.0
-        swap_sum = sum(f(t["swap"]) for t in trades)
-        net = pl + swap_sum
-        pl_c = GREEN if pl > 0 else (RED if pl < 0 else "")
+        floating = pl + sum(f(t["swap"]) for t in trades)
+        realized = self.realized(head)
+        if realized is None:
+            # header without a balance (SpotDump < v1.20): fall back to
+            # what this monitor actually saw close today
+            seen_closed = self.closed_today()
+            realized = sum(c["net"] for c in seen_closed) if seen_closed else 0.0
+        net = floating + realized
+        pl_c = GREEN if floating > 0 else (RED if floating < 0 else "")
         net_c = GREEN if net > 0 else (RED if net < 0 else "")
+        rl_c = GREEN if realized > 0 else (RED if realized < 0 else "")
         eq_c = GREEN if eq > bal else (RED if eq < bal else "")
 
         out = [f"{BOLD}ACCOUNT {login}  ({server}){RESET}  {link}  "
@@ -222,9 +335,10 @@ class Monitor:
         syncing = bool(head.get("login") and head.get("login") == a.get("login")
                        and not head.get("currency"))
         if bal or eq:
-            out.append(f"{BOLD}BAL {bal:>10.2f}{RESET}   "
-                       f"{BOLD}EQUITY {eq_c}{eq:>10.2f}{RESET}   "
-                       f"{BOLD}FLOAT {pl_c}{pl:>+10.2f}{RESET}   "
+            out.append(f"{BOLD}BAL {bal:>10.2f}{RESET}  "
+                       f"{BOLD}EQUITY {eq_c}{eq:>10.2f}{RESET}  "
+                       f"{BOLD}FLOAT {pl_c}{floating:>+10.2f}{RESET}  "
+                       f"{BOLD}CLOSED {rl_c}{realized:>+10.2f}{RESET}  "
                        f"{BOLD}NET {net_c}{net:>+10.2f}{RESET}")
         else:
             out.append(f"{YELLOW}broker sync pending - login verified, "
@@ -232,6 +346,14 @@ class Monitor:
                        if syncing else
                        f"{DIM}balance/equity need SpotDump v1.20 "
                        f"(python monitor.py --restart {self.inst} recompiles it){RESET}")
+        seen_closed = self.closed_today()
+        if seen_closed:
+            wins = sum(1 for c in seen_closed if c["net"] > 0)
+            last = seen_closed[-1]
+            out.append(f"{DIM}closed today {len(seen_closed)} "
+                       f"({wins}W/{len(seen_closed) - wins}L)   last "
+                       f"{last['symbol']} {last['side']} {last['lot']} "
+                       f"{last['net']:>+8.2f} at {last['time']}{RESET}")
         # Trading permission warnings
         trade_allowed = head.get("account_trade_allowed", "1")
         mql_allowed = head.get("mql_allowed", "1")
@@ -273,7 +395,8 @@ class Monitor:
         out.append("-" * len(HEADER))
         n = len(trades)
         out.append(f"{BOLD}{n} position{'s' if n != 1 else ''}{RESET}   "
-                   f"floating {pl:>+10.2f}   net {net_c}{net:>+10.2f}{RESET}")
+                   f"floating {pl_c}{floating:>+10.2f}{RESET}   "
+                   f"net {net_c}{net:>+10.2f}{RESET}")
         return "\n".join(out)
 
 def build_frame(monitors: dict[int, Monitor], once: bool = False) -> str:
@@ -286,6 +409,7 @@ def build_frame(monitors: dict[int, Monitor], once: bool = False) -> str:
             m.prev_tickets, m.prev_pl = None, None
             m.prev_bal = m.prev_eq = None
             m.prev_mtime = 0.0
+            m._seen = {}
         else:
             m.detect_changes(head, trades, mtime)
             frames.append(m.render(head, trades, mtime))
@@ -397,25 +521,43 @@ def run(once: bool, interval: float, restart: int | None) -> int:
     if once:
         print(build_frame(monitors))
         return 0
-    last_frame = ""
-    first = True
+    prev_lines: list[str] = []
+    size = None
     try:
+        sys.stdout.write("\033[?25l")
         while True:
             frame = build_frame(monitors)
-            if frame != last_frame:
-                if first:
-                    sys.stdout.write("\033[2J\033[H" + frame + "\033[?25l")
-                    first = False
-                else:
-                    sys.stdout.write("\033[H" + frame + "\033[J")
+            lines = frame.split("\n")
+            # a resize leaves stale characters behind: repaint from scratch
+            new_size = shutil.get_terminal_size((100, 40))
+            if new_size != size:
+                size, prev_lines = new_size, []
+            if lines != prev_lines:
+                sys.stdout.write("".join(_paint(lines, prev_lines)))
                 sys.stdout.flush()
-                last_frame = frame
+                prev_lines = lines
             time.sleep(max(interval, 0.02))
     except KeyboardInterrupt:
         sys.stdout.write("\033[?25h\nbye!\n")
     finally:
         sys.stdout.write("\033[?25h\n")
     return 0
+
+def _paint(lines: list[str], prev: list[str]) -> list[str]:
+    """Cursor-move to each line that changed and rewrite just that line.
+
+    Repainting the whole frame ten times a second is what made the monitor
+    flicker; a diff of the rendered text keeps the terminal still and cuts
+    the bytes written to almost nothing while nothing is happening.
+    """
+    out: list[str] = [] if prev else ["\033[2J"]
+    for i, line in enumerate(lines):
+        if i < len(prev) and prev[i] == line:
+            continue
+        out.append(f"\033[{i + 1};1H{line}\033[K")
+    if len(lines) < len(prev):
+        out.append(f"\033[{len(lines) + 1};1H\033[J")
+    return out
 
 def main() -> int:
     ap = argparse.ArgumentParser(

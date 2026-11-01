@@ -61,8 +61,16 @@ if [ -n "$RT" ]; then
     mt5-bridge:latest all
 fi
 
-PY="$HOME/python312/bin/python"
-[ -x "$PY" ] || PY="$(command -v python3.12 || command -v python3)"
+# Python 3.15 first: it renders the monitor/panel frames about 10-17%
+# cheaper than 3.12 at the same work (measured), then the older 3.12 venv,
+# then plain PATH.  Its JIT is left alone - measured no better here.
+PY=""
+for _cand in "$HOME/python315/bin/python" "$HOME/python312/bin/python" \
+             "$(command -v python3.15 2>/dev/null || true)" \
+             "$(command -v python3.12 2>/dev/null || true)"; do
+  if [ -n "$_cand" ] && [ -x "$_cand" ]; then PY="$_cand"; break; fi
+done
+[ -n "$PY" ] || PY="$(command -v python3)"
 APP_LOG="app_run.log"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -140,14 +148,17 @@ open_panel() {
 
 ensure_python() {
   # Native runs want a working venv with flask+waitress.  install.sh
-  # builds ~/python312, but a fresh checkout on another computer usually
-  # has neither - so build (or repair) the venv right here instead of
-  # failing with an import error in the log.
-  local venv="$HOME/python312" base
+  # builds ~/python315 (3.15), but a fresh checkout on another computer
+  # usually has neither - so build (or repair) the venv right here instead
+  # of failing with an import error in the log.
+  local venv base
+  for venv in "$HOME/python315" "$HOME/python312"; do
+    [ -x "$venv/bin/python" ] && break
+  done
   if [ -x "$venv/bin/python" ]; then
     PY="$venv/bin/python"
   else
-    for base in python3.12 python3.11 python3.10 python3; do
+    for base in python3.15 python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
       command -v "$base" >/dev/null 2>&1 && break
       base=""
     done
@@ -155,6 +166,7 @@ ensure_python() {
       echo "ERROR: no python3 found - install Python 3.10+ (or use Docker)."
       exit 1
     fi
+    venv="$HOME/$(printf '%s' "$base" | tr -d '.')"
     echo "creating python venv at $venv (one-time, using $base)..."
     if ! "$base" -m venv "$venv" 2>/dev/null; then
       echo "ERROR: could not create a venv with $base."

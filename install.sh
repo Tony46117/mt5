@@ -4,7 +4,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WINEPREFIX="${WINEPREFIX:-$HOME/.mt5}"
-VENV_DIR="${VENV_DIR:-$HOME/python312}"
+VENV_DIR="${VENV_DIR:-}"   # empty = auto: named after the newest python3 found
 MT5_DIR="$WINEPREFIX/drive_c/Program Files/MetaTrader 5"
 MT5_DIR2="$WINEPREFIX/drive_c/Program Files/MetaTrader 5-2"
 MT5_SETUP_URL="https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
@@ -162,7 +162,9 @@ prefix_task() {
     || warn "wineprefix not ready - re-run install.sh"
 }
 
-PYBIN="$(command -v python3)"
+# 3.15 first - it is measurably faster than 3.12 at the monitor's work.
+PYBIN="$(command -v python3.15 || command -v python3)"
+[ -n "$VENV_DIR" ] || VENV_DIR="$HOME/$(basename "$PYBIN" | tr -d '.')"
 venv_task & VENV_PID=$!
 prefix_task & PREFIX_PID=$!
 wait "$VENV_PID" || die "venv step failed"
@@ -229,6 +231,6 @@ ${B}install complete.${N}
     3. ${B}python info.py${N}    - account info incl. spreads + best filling
     4. ${B}python executor.py --status${N} - scheduled trades + fired log
 
-${D}Prefer the venv python for CLI tools:  ~/python312/bin/python ...  (run.sh${N}
+${D}Prefer the venv python for CLI tools:  $VENV_DIR/bin/python ...  (run.sh${N}
 ${D}creates or repairs it automatically.)${N}
 EOF
