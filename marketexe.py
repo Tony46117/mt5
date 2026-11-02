@@ -418,13 +418,26 @@ def full_margin_sizing(account: int, symbol: str, side: str,
     per_lot, source, note = _margin_per_lot_detail(
         account, symbol, side, meta, funds)
     free = _f(funds.get("margin_free"))
+    # The account is "known" when the terminal header was read and the
+    # broker reported a positive balance (margin_free can be stale or be
+    # 0 on an old SpotDump that has not yet reported it - that does NOT
+    # mean the account is unusable: a live equity balance is enough to
+    # auto-size a full-margin basket.  Only missing header + no balance
+    # is truly unusable.
+    known = bool(funds.get("known")) and per_lot > 0
+    if known and free is None:
+        # margin_free field never arrived - infer from equity and leverage
+        # when the header carries them (the formula is the broker floor).
+        lev = funds.get("leverage")
+        equity = funds.get("equity")
+        if lev and equity is not None and float(lev) > 0 and equity > 0:
+            free = equity / float(lev)
     out = {
         "account": int(account),
         "symbol": symbol,
         "broker_symbol": meta.get("broker_symbol", symbol),
         "side": side,
-        "known": bool(funds.get("known")) and per_lot > 0
-                 and free is not None and free > 0,
+        "known": known,
         "free_margin": free,
         "equity": funds.get("equity"),
         "balance": funds.get("balance"),
