@@ -295,6 +295,8 @@ class Supervisor:
         self._scrubbed_for_start: dict[int, float] = {}
         self._sess_stamp = session.file_stamp()
         self._sess_changed_at = 0.0
+        self._sess_write_scheduled = False
+        self._sess_write_at = 0.0
         self._fast_frame = False
         self._restart_noticed: set[int] = set()
         self._warned_srv: set[tuple[int, str]] = set()
@@ -459,13 +461,19 @@ class Supervisor:
                         self.log(f"{RED}heal of terminal {inst} failed{RESET}")
                     st.heal_fails += 1
 
-            h_now = header_for(inst)
-            if h_now:
-                st.header = h_now
-            h_login = (st.header or {}).get("login", "")
-            no_identity = ((not (st.header or {}).get("currency"))
+            # header_for() reads the full trades.csv header: expensive and
+            # already populated in st.header by the previous poll.  Re-read
+            # only when the cached one is empty so the state handler below
+            # (login/switch detection) always has a header to work with.
+            if not st.header:
+                h = header_for(inst)
+                if h:
+                    st.header = h
+            h_now = st.header
+            h_login = h_now.get("login", "")
+            no_identity = ((not h_now.get("currency"))
                            or h_login in ("", "0"))
-            if (b == "live" and st.header and no_identity
+            if (b == "live" and h_now and no_identity
                     and expected not in ("", "?")
                     # A server MT5 cannot dial never syncs, no matter how
                     # many times the terminal is rebooted: stand the sync-heal
@@ -506,15 +514,13 @@ class Supervisor:
                 # Only a broker-synced account clears the cap.  Resetting it
                 # on every laggy/stale frame let the sync-heal restart a
                 # terminal whose account can never connect, forever.
-                if (st.header or {}).get("currency"):
+                if h_now.get("currency"):
                     st.heal_sync_fails = 0
 
             if time.monotonic() - st.last_check > (1.0 if (not st.login or st.login != expected) else 5.0):
                 st.last_check = time.monotonic()
-                h = header_for(inst)
-                st.header = h
-                st.header_ts = time.monotonic()
-                login = h.get("login", "")
+                h = st.header
+                login = (h or {}).get("login", "")
                 if login == "0":
                     login = ""
                 if login and login != st.login:
@@ -642,11 +648,17 @@ class Supervisor:
         out = [f"{BOLD}MT5 BRIDGE SUPERVISOR{RESET}  {DIM}2 terminals, "
                f"SpotDump EA feeds, auto-heal{RESET}  "
                f"{DIM}{now_ts()}{RESET}  poll={self._poll_interval:.1f}s{RESET}", ""]
-        
+
         for inst, st in self.terms.items():
             a = accs.get(inst, {})
             exp = a.get("login", "?")
-            h = st.header if st.header else header_for(inst)
+            h = st.header
+            if not h:
+                # Nothing read yet this poll: the header_for() call above
+                # knows where the terminal's own trades.csv lives, so ask
+                # it once for this slot instead of hitting the global
+                # pick_terminal() path (which scans every terminal tree).
+                h = header_for(inst)
             raw_login = h.get("login", "")
             logged_out = raw_login in ("", "0")
             login = "-" if logged_out else raw_login
@@ -684,7 +696,7 @@ class Supervisor:
                 f"login {login:<11}"
                 f"{mark}  "
                 f"{DIM}bal {bal}  eq {eq}{RESET}")
-        
+
         out.append("")
         out.append(f"{BOLD}EVENTS{RESET}  {DIM}(only changes are logged){RESET}")
         if self.events:
@@ -702,14 +714,6 @@ def main() -> int:
     ap.add_argument("--logout", action="store_true",
                     help="forget the stored session and exit")
     args = ap.parse_args()
-
-    # A login switch makes the screen redraw on every poll until the
-    # terminal's header carries `currency`.  That is a visual symptom of
-    # lag, not a real need to repaint: the frame content has not changed
-    # (only the bookkeeping session file was updated).  Stop the "fast"
-    # redraw on starts/upgrades (bucket crossings) so the bridge shows a
-    # stable frame until something genuinely new appears.
-    sup._fast_frame = False
 
     if args.logout:
         session.clear()
