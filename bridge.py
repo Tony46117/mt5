@@ -532,6 +532,15 @@ class Supervisor:
                 fresh_session = session.file_stamp() != self._sess_stamp
                 if fresh_session:
                     self._sess_changed_at = time.monotonic()
+                    if not getattr(self, "_sess_write_scheduled", False):
+                        self._sess_write_scheduled = True
+                        self._sess_write_at = time.monotonic() + 0.6
+                        self.log(f"{DIM}schedule session file write (login switch){RESET}")
+                elif self._sess_write_scheduled:
+                    self._sess_write_scheduled = False
+                    self._sess_write_at = 0.0
+                    self.log(f"{DIM}cancel pending session write (login settled){RESET}"
+                             )
 
                 if login == expected:
                     st.ever_session = True
@@ -612,6 +621,20 @@ class Supervisor:
                         self._fast_frame = True
                 self._sess_stamp = session.file_stamp()
 
+        # Fire the debounced session write, once, when the session changed
+        # and the switch settled.  session.set_accounts() writes session.json
+        # - a real filesystem flush - and doing it on every header change
+        # (ten times a second while a terminal drains into a new account)
+        # is the single biggest lag source on a login switch.
+        if self._sess_write_scheduled and time.monotonic() >= self._sess_write_at:
+            self._sess_write_scheduled = False
+            self._sess_write_at = 0.0
+            try:
+                accs = _session_accounts()
+                session.set_accounts(accs, persist=True)
+            except Exception as exc:
+                self.log(f"{RED}session file write failed: {exc}{RESET}")
+
         self._adjust_poll_interval()
 
     def frame(self) -> str:
@@ -679,6 +702,14 @@ def main() -> int:
     ap.add_argument("--logout", action="store_true",
                     help="forget the stored session and exit")
     args = ap.parse_args()
+
+    # A login switch makes the screen redraw on every poll until the
+    # terminal's header carries `currency`.  That is a visual symptom of
+    # lag, not a real need to repaint: the frame content has not changed
+    # (only the bookkeeping session file was updated).  Stop the "fast"
+    # redraw on starts/upgrades (bucket crossings) so the bridge shows a
+    # stable frame until something genuinely new appears.
+    sup._fast_frame = False
 
     if args.logout:
         session.clear()

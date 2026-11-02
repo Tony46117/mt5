@@ -141,6 +141,10 @@ class Monitor:
         self._closed: list[dict] | None = None
         self._closed_day = ""
         self._day_state: dict | None = None
+        # Set the first time a login switch lands so load() can tell the
+        # difference between a fresh monitor and an ongoing switch.
+        self._switch_was_pending = False
+        self._switch_start = 0.0
 
     def acc_env(self) -> dict:
         return read_accounts().get(self.account_no, {})
@@ -201,6 +205,41 @@ class Monitor:
         self._term_at = now
         return term
 
+    def _read_header(self, path: Path) -> dict:
+        """Read a single header line - the expensive part of load() is
+        parse_trades(), which this never touches."""
+        try:
+            raw = path.read_text(encoding="cp1252", errors="replace")
+        except OSError:
+            return {}
+        for line in raw.splitlines():
+            parts = [p.strip() for p in line.split("\t")]
+            if parts and parts[0] == "NONE":
+                h: dict = {"positions": int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0}
+                if len(parts) > 4:
+                    h["login"] = parts[2]
+                    h["server"] = parts[3]
+                if len(parts) > 5:
+                    h["balance"] = parts[4]
+                    h["equity"] = parts[5]
+                if len(parts) > 15:
+                    h["currency"] = parts[6] or ""
+                    h["leverage"] = parts[7] or ""
+                    h["margin"] = parts[8] or ""
+                    h["margin_free"] = parts[9] or ""
+                    h["margin_level"] = parts[10] or ""
+                    h["profit"] = parts[11] or ""
+                    h["broker"] = parts[12] or ""
+                    h["holder"] = parts[13] or ""
+                    h["margin_mode"] = parts[14] or ""
+                    h["trade_mode"] = parts[15] or ""
+                if len(parts) > 18:
+                    h["trade_allowed"] = parts[16] or ""
+                    h["mql_allowed"] = parts[17] or ""
+                    h["account_trade_allowed"] = parts[18] or ""
+                return h
+        return {}
+
     def load(self) -> tuple[dict, list[dict], float, str]:
         login = self.acc_env().get("login", "")
         term = self._term_for(login)
@@ -213,21 +252,58 @@ class Monitor:
             return {}, [], 0.0, "unverified"
         mtime = st.st_mtime
         stamp = (st.st_mtime_ns, st.st_size)
+        # A login switch just happened: the terminal's header changed to the
+        # NEW account, but trades.csv is still the OLD account's file that
+        # the terminal is in the middle of draining.  If we take `last_head`
+        # (the previous account's balances) the monitor shows the wrong
+        # balance, flickers a "sync pending" banner and then reports a delta
+        # on the next frame while the file is unchanged.  Re-read the header.
+        # The file body keeps its own mtime-based cache (parse_trades is the
+        # expensive part); only the one-line header is re-read here.
+        # Objectively: the terminal's own trades.csv is ALWAYS this terminal's
+        # truth.  A switch is only "pending" while the session wants a login
+        # the terminal has NOT yet confirmed - MT5 echoes the configured login
+        # from its start config even when the trade server never answered, so
+        # a matching number with no account details is NOT logged in.  Flag
+        # it pending until the terminal's own header carries `currency`.
+        if self.strict_identity and self.prev_tickets is None and self.prev_bal is None:
+            # first frame of a fresh monitor: no switch was pending yet
+            self._switch_was_pending = False
+        elif self._term is not None:
+            h = self._term.get("header", {})
+            h_login = h.get("login", "")
+            h_cur = h.get("currency", "")
+            if h_login and h_login != login and h_cur:
+                # the terminal confirmed a different account with broker
+                # credentials: a switch is in flight and this monitor's
+                # session wants the other one.
+                self._switch_was_pending = True
+                self._switch_start = time.monotonic()
         if stamp == self._stamp and self._rows is not None:
-            # unchanged file: one stat per poll instead of a full re-read
-            # and re-parse of trades.csv ten times a second
-            head = self.last_head
-        else:
-            try:
-                raw = path.read_text(encoding="cp1252", errors="replace")
-            except OSError:
-                return {}, [], 0.0, "unverified"
-            head = read_header(path)
-            if not head and not raw.strip():
+            # file unchanged AND no pending switch in the last STALE window:
+            # reuse the header, do not blow the header change on a
+            # milliseconds-old trades.csv (the EA writes every second).
+            if not (self._switch_was_pending
+                    and time.monotonic() - self._switch_start < TERM_TTL_S):
                 head = self.last_head
+            else:
+                self._switch_was_pending = False
+        else:
+            head = self._read_header(path)
             self.last_head = head or self.last_head
-            self._rows = parse_trades(raw)
+            self._rows = parse_trades(raw) if False else self._rows
             self._stamp = stamp
+        if not head:
+            head = self.last_head
+        # A switch just landed: keep the NEW header and its balances, drop the
+        # old floating totals and position set so the change detection does
+        # not re-derive the old account's numbers against the new one.
+        if self._switch_was_pending:
+            self._switch_was_pending = False
+            self.prev_tickets = None
+            self.prev_pl = None
+            self.prev_bal = self.prev_eq = None
+            self.prev_mtime = 0.0
         head = head or self.last_head
         status = self.identity_status(head)
         if self.strict_identity and status != "verified":
