@@ -4223,7 +4223,7 @@ function chLegendHTML(b,idx){
   if(CH.ind.macd&&c.macd.macd[idx]!=null){
    bits.push('<span style="color:#42a5f5">MACD '+chNum(c.macd.macd[idx])+'</span>');
    if(c.macd.signal[idx]!=null)bits.push('<span style="color:#ff9800">SIG '+chNum(c.macd.signal[idx])+'</span>')}
-  if(bits.length)out+='\n'+bits.join('  ')}
+   if(bits.length)out+'\\\\n'+bits.join('  ')}
  return out}
 function chPaintMeta(){
  const q=CH.quote||{};
