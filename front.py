@@ -4205,7 +4205,7 @@ function chLegendHTML(b,idx){
   '<span style="color:'+col+'">   O '+chNum(b.o)+'  H '+chNum(b.h)+
   '  L '+chNum(b.l)+'  C '+chNum(b.c)+'  '+
   (chg>=0?'+':'')+chg.toFixed(2)+'%</span>'+
-  '\\n<span style="color:'+TV.dim+'">'+
+  '<span style="color:'+TV.dim+'">'+
   new Date(b.t*1000).toLocaleString('en-GB')+' · V '+chVol(b.v)+'</span>';
  const c=CH.calc;
  if(c&&idx!=null){
@@ -4223,7 +4223,7 @@ function chLegendHTML(b,idx){
   if(CH.ind.macd&&c.macd.macd[idx]!=null){
    bits.push('<span style="color:#42a5f5">MACD '+chNum(c.macd.macd[idx])+'</span>');
    if(c.macd.signal[idx]!=null)bits.push('<span style="color:#ff9800">SIG '+chNum(c.macd.signal[idx])+'</span>')}
-  if(bits.length)out+='\\n'+bits.join('  ')}
+  if(bits.length)out+='\n'+bits.join('  ')}
  return out}
 function chPaintMeta(){
  const q=CH.quote||{};

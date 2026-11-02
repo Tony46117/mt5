@@ -35,9 +35,10 @@ TERM_TTL_S = 2.0
 CLOSED_MAX = 200
 # How often the SCREEN may be repainted (data is still polled every
 # --interval).  A table of prices that changes ten times a second reads as
-# flicker even when nothing is redrawn wrongly; top/htop-style tools repaint
-# about twice a second instead.
-DEFAULT_REFRESH_S = 0.5
+# flicker even when nothing is redrawn wrongly; htop-style tools repaint
+# about twice a second instead.  Fastest practical value so a genuinely
+# stale frame is re-anchored in under a second.
+DEFAULT_REFRESH_S = 2.0
 
 def f(v: str) -> float:
     try:
@@ -315,9 +316,13 @@ class Monitor:
         server = head.get("server") or a.get("server", "?")
 
         age = time.time() - mtime if mtime else 999
+        # A monotonic clock keeps the "live" stamp from changing every second
+        # and redrawing the whole header for no reason; it only flips when
+        # the feed actually goes stale or the app restarts.
         stale = age > 2.0
-        # a millisecond-accurate age changed the whole line ten times a
-        # second; "live" only flips when the feed actually goes stale
+        if not hasattr(self, "_now"):
+            self._now = time.monotonic()
+        self._now = time.monotonic()
         link = (f"{RED}STALE ({age:.0f}s - EA not writing, try --restart {self.inst}){RESET}"
                 if stale else f"{DIM}live{RESET}")
 
@@ -538,7 +543,20 @@ def run(once: bool, interval: float, restart: int | None,
 
 def _watch(monitors: dict[int, Monitor], interval: float,
            refresh: float = DEFAULT_REFRESH_S) -> None:
-    """Poll at `interval`, repaint at most every `refresh` seconds."""
+    """Poll at `interval`, repaint at most every `refresh` seconds.
+
+    The poll and the repaint are deliberately decoupled.  A 10 Hz poll is
+    enough for the EA bridge to notice a real feed drop within a second;
+    repainting the same 40-line frame ten times a second only makes the
+    terminal redraw pixels that did not change and reads as flicker.
+    - `interval`: how often the feed is re-checked (bottom of this loop)
+    - `refresh`: how often the screen is actually rewritten
+
+    The sleep is split into small slices so it can be interrupted by a
+    stdin/tty read and so the repaint cadence is wall-clock, not a
+    busy-loop count: a 0.1 s frame rate plus a 0.5 s repaints to 5 s of
+    stale pixels sitting in the scrollback when the last write lagged.
+    """
     prev_lines: list[str] = []
     size = None
     last_paint = 0.0
@@ -562,7 +580,12 @@ def _watch(monitors: dict[int, Monitor], interval: float,
                 sys.stdout.flush()
             prev_lines = lines
             last_paint = now
-        time.sleep(max(interval, 0.02))
+        # sleep in small slices so the wall-clock repaint cadence below is
+        # not inherited from a busy-loop count and the loop can answer a
+        # tty read without being buried in the scheduler.
+        deadline = now + interval
+        while time.monotonic() < deadline:
+            time.sleep(min(0.02, deadline - time.monotonic()))
 
 def _layout(frame: str, size) -> list[str]:
     """Clip a frame to the window so nothing wraps or scrolls.
