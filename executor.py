@@ -83,45 +83,53 @@ TRADING_DAYS = tuple(int(x) for x in
 EXEC_NEXT_FILE = "exec_next.txt"
 
 class _OutReader:
-    """Incremental reader for the EA's exec_out.csv.
+    """Reader for the EA's exec_out.csv.
 
-    The file grows all day and the old code slurped the WHOLE thing on
-    every poll inside a sub-millisecond loop - cost proportional to file
-    size, forever.  This reads only the bytes appended since the previous
-    poll and stitches a partial line across reads.
+    The EA does NOT append in place: MQL5 cannot truncate, so AppendOut()
+    rewrites exec_out.csv by deleting and recreating it - for EVERY result.
+    A byte offset carried across that recreate points into a different
+    file, and advancing it to a size that was only stat'd (the EA can be
+    mid-write) dropped results entirely.  A dropped ack is never retried,
+    so the caller sat out its whole timeout (8 s for one order, 20 s for a
+    batch) while the position was already open - the "execution lag" that
+    looked like a slow broker.
+
+    Results are keyed by command id, so this watches (mtime, size, inode)
+    and re-reads the WHOLE file whenever it changes.  AppendOut() drops its
+    history past 4000 chars, so the file is a few KB at most: nothing can
+    be skipped and re-reading can never double-count a fill.
     """
 
-    __slots__ = ("path", "offset", "carry")
+    __slots__ = ("path", "stamp")
 
     def __init__(self, path, offset: int = 0):
+        # `offset` is accepted for call-site compatibility; results are
+        # matched by command id, so there is nothing to skip past.
         self.path = path
-        self.offset = max(0, int(offset))
-        self.carry = b""
+        self.stamp = None
+
+    def _stamp(self):
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
 
     def poll(self) -> list[bytes]:
-        """Return the complete lines appended since the last poll."""
+        """Every line in the file, or [] when it has not changed."""
+        stamp = self._stamp()
+        if stamp is None or stamp == self.stamp:
+            return []
+        self.stamp = stamp
+        return self.rescan()
+
+    def rescan(self) -> list[bytes]:
+        """Every line in the file, ignoring the previous read."""
         try:
-            size = self.path.stat().st_size
+            raw = self.path.read_bytes()
         except OSError:
             return []
-        if size < self.offset:            # truncated / rotated by the EA
-            self.offset, self.carry = 0, b""
-        if size == self.offset:
-            return []
-        try:
-            with open(self.path, "rb") as fh:
-                fh.seek(self.offset)
-                chunk = fh.read()
-        except OSError:
-            return []
-        self.offset = size
-        data = self.carry + chunk
-        cut = data.rfind(b"\n")
-        if cut == -1:                     # partial line - hold it over
-            self.carry = data
-            return []
-        self.carry = data[cut + 1:]
-        return data[:cut].split(b"\n")
+        return [line for line in raw.split(b"\n") if line]
 
 def _poll_sleep(elapsed: float) -> None:
     """Adaptive backoff for the exec poll loop.
@@ -220,12 +228,11 @@ class SendCommand:
         return cid, cmd_file
 
     def _await_result(self, cid: str, cmd_file, files_dir, out_path,
-                      ptr_file, deadline: float,
-                      start_offset: int = 0) -> tuple[bool, str]:
+                      ptr_file, deadline: float) -> tuple[bool, str]:
         t0 = time.monotonic()
         next_assert = 0.0
         ptr_tmp = files_dir / f"exec_next.{cid}.tmp"
-        reader = _OutReader(out_path, start_offset)
+        reader = _OutReader(out_path)
         try:
             while time.monotonic() < deadline:
                 now = time.monotonic()
@@ -246,6 +253,11 @@ class SendCommand:
                 _poll_sleep(now - t0)
         finally:
             ptr_tmp.unlink(missing_ok=True)
+        # Last look before declaring the terminal dead: our answer can land
+        # in the same instant the deadline expires.
+        res = self._parse_out(b"\n".join(reader.rescan()), cid)
+        if res is not None:
+            return res[0] == "OK", res[1]
         return self._not_responding(cid)
 
     def _not_responding(self, cid: str) -> tuple[bool, str]:
@@ -320,19 +332,25 @@ class SendCommand:
             except OSError as exc:
                 return False, f"terminal {self.inst} files dir unavailable: {exc}"
             try:
-                # remember where the result file ended BEFORE we place the
-                # command: our answer can only ever be appended after this,
-                # so we never have to scan old output
-                start_offset = out_path.stat().st_size
-            except OSError:
-                start_offset = 0
-            try:
                 cid, cmd_file = self._write_cmd(files_dir, parts)
             except OSError as exc:
                 return False, f"cannot write command file: {exc}"
             return self._await_result(cid, cmd_file, files_dir, out_path,
-                                      ptr_file, time.monotonic() + to,
-                                      start_offset)
+                                      ptr_file, time.monotonic() + to)
+
+    @staticmethod
+    def _match_lines(lines, queued, got) -> None:
+        """Fold exec_out lines into `got`, matching each ack to its command."""
+        for line in lines:
+            parts = line.split(b"\t")
+            if len(parts) < 3:
+                continue
+            done_cid = parts[0].decode(errors="replace")
+            for i, (cid, _cf, _err) in enumerate(queued):
+                if got[i] is None and cid == done_cid:
+                    got[i] = (parts[1].decode() == "OK",
+                              parts[2].decode(errors="replace"))
+                    break
 
     def send_batch(self, *commands: tuple[str, ...],
                    timeout: float | None = None) -> list[tuple[bool, str]]:
@@ -347,10 +365,6 @@ class SendCommand:
             except OSError as exc:
                 return ([(False, f"terminal {self.inst} files dir unavailable: {exc}")]
                         * len(commands))
-            try:
-                start_offset = out_path.stat().st_size
-            except OSError:
-                start_offset = 0
             queued: list[tuple[str | None, object, OSError | None]] = []
             for parts in commands:
                 try:
@@ -364,7 +378,7 @@ class SendCommand:
             next_assert = 0.0
             got: list[tuple[bool, str] | None] = [None] * len(queued)
             ptr_tmp = files_dir / f"exec_next.batch.{uuid.uuid4().hex[:6]}.tmp"
-            reader = _OutReader(out_path, start_offset)
+            reader = _OutReader(out_path)
             try:
                 while time.monotonic() < deadline and any(r is None for r in got):
                     now = time.monotonic()
@@ -378,21 +392,17 @@ class SendCommand:
                             pass
                         next_assert = now + EXEC_REASSERT_INTERVAL
 
-                    for line in reader.poll():
-                        parts = line.split(b"\t")
-                        if len(parts) < 3:
-                            continue
-                        done_cid = parts[0].decode(errors="replace")
-                        for i, (cid, cf, err) in enumerate(queued):
-                            if got[i] is None and cid == done_cid:
-                                got[i] = (parts[1].decode() == "OK",
-                                          parts[2].decode(errors="replace"))
-                                break
+                    self._match_lines(reader.poll(), queued, got)
                     if not any(r is None for r in got):
                         break
                     _poll_sleep(time.monotonic() - t0)
             finally:
                 ptr_tmp.unlink(missing_ok=True)
+            if any(r is None for r in got):
+                # Last look: an ack can land as the loop gives up.  Without
+                # this, a lost read report made a filled batch look like a
+                # dead terminal after the full timeout.
+                self._match_lines(reader.rescan(), queued, got)
 
             for i, (cid, cf, err) in enumerate(queued):
                 if got[i] is not None:
