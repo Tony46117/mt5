@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hmac
 import json
 import logging
 import os
@@ -14,8 +15,9 @@ import time
 from functools import wraps
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlencode
 
-from flask import Flask, Response, jsonify, request
+from flask import (Flask, Response, g, jsonify, redirect, request)
 
 from config import CONFIG, setup_logging, validate_config
 
@@ -43,6 +45,36 @@ app = Flask(__name__)
 app.config["JSON_SORT_KEYS"] = False
 app.config["JSONIFY_PRETTYPRINT_REGULAR"] = False
 
+# Optional bearer-token gate for the public tunnel.  Unset (the default)
+# keeps the old loopback-only behaviour; set MT5_API_TOKEN in the same
+# environment that starts app.py and every page/API call must present it
+# as `Authorization: Bearer ...`, `X-API-Token`, `?token=` or the cookie
+# set by the first browser visit.  /health stays reachable so run.sh and
+# CI can probe it, but account details are stripped until authenticated.
+_API_TOKEN = os.getenv("MT5_API_TOKEN", "").strip()
+_AUTH_COOKIE = "mt5_token"
+_AUTH_MAX_AGE = 30 * 24 * 3600
+
+def _request_is_https() -> bool:
+    proto = str(request.headers.get("X-Forwarded-Proto") or "")
+    proto = proto.split(",", 1)[0].strip().lower()
+    return request.is_secure or proto == "https"
+
+def _supplied_token() -> str:
+    auth = str(request.headers.get("Authorization") or "")
+    if auth[:7].lower() == "bearer ":
+        return auth[7:].strip()
+    return str(request.headers.get("X-API-Token")
+               or request.args.get("token")
+               or request.cookies.get(_AUTH_COOKIE)
+               or "").strip()
+
+def _set_auth_cookie(response):
+    response.set_cookie(_AUTH_COOKIE, _API_TOKEN, max_age=_AUTH_MAX_AGE,
+                        httponly=True, samesite="Lax",
+                        secure=_request_is_https(), path="/")
+    return response
+
 _rate_limit_store: dict[str, list[float]] = {}
 _rate_lock = threading.Lock()
 
@@ -68,16 +100,81 @@ def log_request():
     if request.path.startswith("/api/"):
         log.debug(f"{request.method} {request.path} from {request.remote_addr}")
 
+@app.before_request
+def authenticate():
+    g.auth_ok = not _API_TOKEN
+    g.auth_from_query = False
+    if not _API_TOKEN or request.method == "OPTIONS" or request.path == "/favicon.ico":
+        return None
+    supplied = _supplied_token()
+    if supplied and hmac.compare_digest(supplied.encode("utf-8"),
+                                        _API_TOKEN.encode("utf-8")):
+        g.auth_ok = True
+        token_in_url = bool(request.args.get("token"))
+        if (token_in_url and request.method == "GET"
+                and not request.path.startswith("/api/")):
+            # keep the token out of browser history / the address bar after
+            # the first visit; the cookie carries it from here on
+            args = request.args.to_dict(flat=False)
+            args.pop("token", None)
+            target = request.path + (("?" + urlencode(args, doseq=True)) if args else "")
+            return _set_auth_cookie(redirect(target, code=302))
+        g.auth_from_query = token_in_url
+        return None
+    if request.path == "/health":
+        return None                  # public liveness probe; health() redacts
+    if request.path.startswith("/api/"):
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    return ("Unauthorized - open this URL once with ?token=<MT5_API_TOKEN>",
+            401, {"Content-Type": "text/plain; charset=utf-8"})
+
 @app.after_request
 def add_security_headers(response):
     origin = os.getenv("MT5_CORS_ORIGIN", "").strip()
     if origin and origin != "*":
         response.headers["Access-Control-Allow-Origin"] = origin
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        response.headers["Access-Control-Allow-Headers"] = \
+            "Content-Type, Authorization, X-API-Token"
         response.headers["Vary"] = "Origin"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
+    if getattr(g, "auth_from_query", False):
+        _set_auth_cookie(response)
+        g.auth_from_query = False
+    return response
+
+@app.after_request
+def gzip_json(response):
+    """Compress JSON bodies the UI polls several times a second.
+
+    /api/charts is ~50 KB at 4 Hz and /api/panel ~35 KB at ~2 Hz; over a
+    phone tunnel that was the lag (the server side of either is ~20 ms).
+    Bodies under 2 KB are left alone - the gzip header costs more than the
+    saving - and anything already encoded (the factory map) is untouched.
+    """
+    if (response.headers.get("Content-Encoding")
+            or response.mimetype != "application/json"
+            or response.is_streamed
+            or response.direct_passthrough
+            or request.method == "HEAD"
+            or "gzip" not in str(request.headers.get("Accept-Encoding") or "").lower()):
+        return response
+    try:
+        raw = response.get_data()
+    except Exception:
+        return response
+    if len(raw) < 2048:
+        return response
+    try:
+        import gzip
+        body = gzip.compress(raw, 5)
+    except Exception:
+        return response
+    response.set_data(body)
+    response.headers["Content-Encoding"] = "gzip"
+    response.headers["Content-Length"] = str(len(body))
+    response.headers["Vary"] = "Accept-Encoding"
     return response
 
 @app.route("/api/<path:_p>", methods=["OPTIONS"])
@@ -86,7 +183,8 @@ def api_preflight(_p):
     if origin and origin != "*":
         return ("", 204, {"Access-Control-Allow-Origin": origin,
                           "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-                          "Access-Control-Allow-Headers": "Content-Type",
+                          "Access-Control-Allow-Headers":
+                              "Content-Type, Authorization, X-API-Token",
                           "Vary": "Origin"})
     return ("", 204)
 
@@ -171,21 +269,25 @@ def health():
         if not running or stale:
             health["status"] = "degraded"
 
-    for inst in (1, 2):
-        try:
-            acc = read_accounts().get(inst, {})
-            login = str(acc.get("login", ""))
-            server = str(acc.get("server", ""))
-            if login and server:
-                from config import access_point_for
-                ap = access_point_for(server)
-                health["components"][f"access_point_{inst}"] = {
-                    "login": login,
-                    "server": server,
-                    "access_point": ap
-                }
-        except Exception:
-            pass
+    # account logins/servers are only for an authenticated caller; the
+    # unauthenticated /health response stays useful to run.sh/CI without
+    # leaking broker details over a public tunnel
+    if getattr(g, "auth_ok", not _API_TOKEN):
+        for inst in (1, 2):
+            try:
+                acc = read_accounts().get(inst, {})
+                login = str(acc.get("login", ""))
+                server = str(acc.get("server", ""))
+                if login and server:
+                    from config import access_point_for
+                    ap = access_point_for(server)
+                    health["components"][f"access_point_{inst}"] = {
+                        "login": login,
+                        "server": server,
+                        "access_point": ap
+                    }
+            except Exception:
+                pass
 
     sched = getattr(sys.modules[__name__], "_scheduler", None)
     health["components"]["scheduler"] = "running" if sched and sched.is_alive() else "stopped"
@@ -313,6 +415,10 @@ def api_fullmargin_plan():
         return _fail("bad positions")
     if mode == "orders" and not 1 <= positions <= marketexe.MAX_POSITIONS:
         return _fail(f"positions must be 1..{marketexe.MAX_POSITIONS}")
+    try:
+        open_lead_s, close_lag_s = _plan_offsets(d)
+    except ValueError as exc:
+        return _fail(str(exc))
     event = d.get("event") or {}
     if not isinstance(event, dict) or not event:
         return _fail("event is required (pick one from the calendar)")
@@ -341,14 +447,21 @@ def api_fullmargin_plan():
                 or int(sizing.get("positions") or 0) < 1
                 or float(sizing.get("lot") or 0.0) <= 0):
             free = sizing.get("free_margin")
+            need = sizing.get("min_lot_margin") or 0.0
+            unit = sizing.get("min_lot") or sizing.get("volume_min") or 0.01
+            cur = sizing.get('currency', '') or 'account units'
             msg = "NO FIT: not enough free margin for the broker minimum lot"
-            if free is not None:
-                msg += (f" (free {free:g} "
-                        f"{sizing.get('currency', '') or 'account units'})")
+            if free is not None and need:
+                msg += (f" - {unit:g} lot needs {need:,.2f} {cur}, "
+                        f"free {free:,.2f} {cur}")
+            elif free is not None:
+                msg += f" (free {free:g} {cur})"
             return _fail(msg)
     try:
         plan = news_mod.plan_event(account, symbol, lot, side, mode,
-                                   positions, event)
+                                   positions, event,
+                                   open_lead_s=open_lead_s,
+                                   close_lag_s=close_lag_s)
     except ValueError as exc:
         return _fail(str(exc))
     except Exception as exc:
@@ -358,10 +471,13 @@ def api_fullmargin_plan():
     size = ("FULL MARGIN AUTO (whole free margin, up to 5 positions)"
             if plan["mode"] == "full_margin"
             else f"{plan['positions']}x{plan['lot']:g}")
+    lead = float(plan.get("open_lead_s", 5.0))
+    lag = float(plan.get("close_lag_s", 21.0))
     return _ok({"plan": plan,
                 "detail": f"full-margin plan #{plan['id']} armed for {plan['symbol']} "
                           f"{plan['side']} {size} at "
-                          f"{at:%H:%M:%S} UTC (T-5 s, market) - closer ON at T+21 s"})
+                          f"{at:%H:%M:%S} UTC (T-{lead:g} s, market) - "
+                          f"closer ON at T+{lag:g} s"})
 
 
 @app.post("/api/fullmargin/cancel")
@@ -479,6 +595,22 @@ try:
     assert callable(api_fullmargin_plans)
 except AssertionError as exc:
     _full_margin_smoke_warnings.append(f"full-margin endpoint missing: {exc}")
+
+
+def _plan_offsets(d: dict) -> tuple[float | None, float | None]:
+    """Per-plan news window (seconds before / after the release).
+
+    Both are optional: None keeps the module defaults (T-5 s / T+21 s), and
+    the range check lives in news.plan_event so every caller gets it.
+    """
+    try:
+        lead = d.get("open_before_s", d.get("open_lead_s"))
+        lag = d.get("close_after_s", d.get("close_lag_s"))
+        lead = None if lead in (None, "") else float(lead)
+        lag = None if lag in (None, "") else float(lag)
+    except (TypeError, ValueError):
+        raise ValueError("bad open/close timing (seconds)")
+    return lead, lag
 
 
 def _ok(payload: dict | None = None):
@@ -973,6 +1105,10 @@ def api_news_plan():
         return _fail("lot out of range")
     if mode == "orders" and not 1 <= positions <= marketexe.MAX_POSITIONS:
         return _fail(f"positions must be 1..{marketexe.MAX_POSITIONS}")
+    try:
+        open_lead_s, close_lag_s = _plan_offsets(d)
+    except ValueError as exc:
+        return _fail(str(exc))
     event = d.get("event") or {}
     if not isinstance(event, dict) or not event:
         return _fail("event is required (pick one from the calendar)")
@@ -1001,14 +1137,21 @@ def api_news_plan():
                 or int(sizing.get("positions") or 0) < 1
                 or float(sizing.get("lot") or 0.0) <= 0):
             free = sizing.get("free_margin")
+            need = sizing.get("min_lot_margin") or 0.0
+            unit = sizing.get("min_lot") or sizing.get("volume_min") or 0.01
+            cur = sizing.get('currency', '') or 'account units'
             msg = "NO FIT: not enough free margin for the broker minimum lot"
-            if free is not None:
-                msg += (f" (free {free:g} "
-                        f"{sizing.get('currency', '') or 'account units'})")
+            if free is not None and need:
+                msg += (f" - {unit:g} lot needs {need:,.2f} {cur}, "
+                        f"free {free:,.2f} {cur}")
+            elif free is not None:
+                msg += f" (free {free:g} {cur})"
             return _fail(msg)
     try:
         plan = news_mod.plan_event(account, symbol, lot, side, mode,
-                                   positions, event)
+                                   positions, event,
+                                   open_lead_s=open_lead_s,
+                                   close_lag_s=close_lag_s)
     except ValueError as exc:
         return _fail(str(exc))
     except Exception as exc:
@@ -1018,10 +1161,12 @@ def api_news_plan():
     size = ("FULL MARGIN AUTO (whole free margin, up to 5 positions)"
             if plan["mode"] == "full_margin"
             else f"{plan['positions']}x{plan['lot']:g}")
+    lead = float(plan.get("open_lead_s", 5.0))
+    lag = float(plan.get("close_lag_s", 21.0))
     return _ok({"plan": plan,
                 "detail": f"news plan #{plan['id']} armed for {plan['symbol']} "
                           f"{plan['side']} {size} at {at:%H:%M:%S} UTC "
-                          f"(T-5 s) - closer ON at T+21 s"})
+                          f"(T-{lead:g} s) - closer ON at T+{lag:g} s"})
 
 
 @app.post("/api/news/cancel")
@@ -1285,8 +1430,13 @@ def api_chart_symbols():
         symbols = ms_mod.available_symbols()
     except Exception as exc:
         return _fail(f"chart symbols unavailable: {exc}", code=503)
-    # Default chart symbol: XAUUSD when available, else first symbol
-    default = "XAUUSD" if "XAUUSD" in symbols else (symbols[0] if symbols else "")
+    # Default chart symbol: the gold the account actually quotes.  The
+    # unsuffixed name can exist as a dead symbol (bid/ask empty - HFM quotes
+    # XAUUSDc/.Z instead), which froze the chart on its last candles.
+    gold = next((s for s in ("XAUUSD", "XAUUSD.Z", "XAUUSDc", "XAUUSD247",
+                             "XAUUSD247T", "XAUUSD.F", "XAUUSDb", "XAUUSDr")
+                 if s in symbols), "")
+    default = gold or (symbols[0] if symbols else "")
     return _ok({"symbols": symbols, "default": default})
 
 @app.get("/api/charts")
@@ -1849,9 +1999,21 @@ def api_close_all():
     pair = None if raw.upper() == "ALL" else raw
     try:
         import close as closer
-        res = closer.close_all_accounts_results(pair)
+        # Ack as soon as the EA has flighted every close.  The old path
+        # waited for the position book to empty (up to 3 x 15 s, joined
+        # across both terminals), which is what made the red CLOSE bar sit
+        # on "closing..." for seconds.  The proof still happens - just off
+        # the request, one verifier per account that re-issues anything
+        # left standing.
+        res = closer.close_all_fast(pair, timeout=8.0)
     except Exception as exc:
         return _fail(str(exc), code=500)
+    for n, row in res.get("accounts", {}).items():
+        if row.get("ok"):
+            threading.Thread(target=_close_verify_worker,
+                             args=(int(n), "ALL" if pair is None else pair),
+                             daemon=True,
+                             name=f"close-all-verify-{n}").start()
     accs = res.get("accounts", {})
     detail = "  |  ".join(
         f"A{n}: {'OK' if v.get('ok') else v.get('detail', 'failed')}"
@@ -2182,10 +2344,14 @@ def main() -> int:
             app.run(host=args.host, port=args.port, debug=False,
                     threaded=True, use_reloader=False)
         else:
-            log.info(f"production WSGI (waitress, {args.threads} threads) "
+            log.info(f"production WSGI (waitress, {args.threads} threads, "
+                     f"{CONFIG.web_connection_limit} conns, "
+                     f"{CONFIG.web_channel_timeout} s keep-alive) "
                      f"-> http://{args.host}:{args.port}")
             serve(app, host=args.host, port=args.port, threads=args.threads,
-                  connection_limit=200)
+                  connection_limit=CONFIG.web_connection_limit,
+                  channel_timeout=CONFIG.web_channel_timeout,
+                  ident="MT5-Terminal")
     else:
         app.run(host=args.host, port=args.port, debug=args.debug,
                 threaded=True, use_reloader=False)

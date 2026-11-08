@@ -4,8 +4,9 @@
 
 The panel slides through the next week of events (the feed is factory.py's
 ForexFactory calendar, high impact by default with an opt-out toggle).
-Choosing an event and pressing TRADE opens market positions 5 s BEFORE the
-release - never stop orders, never limits.  Only one direction is allowed
+Choosing an event and pressing TRADE opens market positions a configurable
+number of seconds BEFORE the release (5 s by default) - never stop orders,
+never limits.  Only one direction is allowed
 per account: choose BUY or SELL and either a fixed number of positions or
 FULL MARGIN.  Full margin splits the whole free margin across up to five
 step-aligned positions (the affordable total split evenly, so the basket
@@ -14,8 +15,9 @@ spends whatever that leaves over on smaller top-up positions in the SAME
 concurrent batch; if the broker takes less than planned, one more wave of
 smaller lots follows.  No open-until-refused probing.
 
-The closer is mandatory.  Every position on that account is closed 5 s
-AFTER the release and the close is verified against the position book,
+The closer is mandatory.  Every position on that account is closed at the
+plan's close offset AFTER the release (21 s by default) and the close is
+verified against the position book,
 retrying CLOSEALL for several seconds if anything still stands, so the
 entry and the exit both land inside their seconds.
 
@@ -43,14 +45,44 @@ import marketexe
 
 log = setup_logging(__name__)
 
-# Open 5 s before the release, stay in for 21 s after it -> T-5 s -> T+21 s
-# (a 26 s hold).  The closer is what actually ends the trade, so this one
-# constant moves both the plan's close_ms and the closer's own timer.
+# Default window: open 5 s before the release, stay in for 21 s after it
+# (T-5 s -> T+21 s, a 26 s hold).  Both offsets are PER PLAN: the panel
+# sends open_before_s / close_after_s, and these are only the defaults a
+# plan gets when it does not override them.
 OPEN_LEAD_S = 5.0
 CLOSE_LAG_S = 21.0
-# The closer keeps retrying for this long past T+21 s: a late fill or a
-# transient broker refusal must never leave a news position standing.
+# Accepted per-plan range.  The entry is at or before the release (0 s =
+# exactly at it, 600 s = ten minutes early) and the mandatory flat is
+# 1 s .. 1 h after it.
+OPEN_LEAD_MIN_S = 0.0
+OPEN_LEAD_MAX_S = 600.0
+CLOSE_LAG_MIN_S = 1.0
+CLOSE_LAG_MAX_S = 3600.0
+# The closer keeps retrying for this long past the plan's close offset: a
+# late fill or a transient broker refusal must never leave a news position
+# standing.
 CLOSE_RETRY_S = 5.0
+# Ask the EA for the broker margin rate this long before a FULL MARGIN
+# entry.  The first OrderCalcMargin round trip can take the EA timeout
+# (1.5 s) and would otherwise be paid at T-5 s, delaying the OPEN batch
+# itself; sized from a warm cache the batch leaves immediately.
+WARM_LEAD_S = 8.0
+def _num(value, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _window(plan: dict) -> tuple[float, float]:
+    """This plan's (seconds before release, seconds after release)."""
+    lead = _num(plan.get("open_lead_s"), OPEN_LEAD_S)
+    lag = _num(plan.get("close_lag_s"), CLOSE_LAG_S)
+    lead = min(OPEN_LEAD_MAX_S, max(OPEN_LEAD_MIN_S, lead))
+    lag = min(CLOSE_LAG_MAX_S, max(CLOSE_LAG_MIN_S, lag))
+    return lead, lag
+
+
 WEEK_S = 7 * 86400
 # A release stays listed for a day after it lands: the panel is read all day
 # and dropping the event an hour in hides the print the desk just traded
@@ -463,6 +495,8 @@ def _public(plan: dict) -> dict:
         "positions": plan.get("positions", plan.get("orders", 1)),
         "orders": plan.get("positions", plan.get("orders", 1)),
         "closer": True,
+        "open_lead_s": _num(plan.get("open_lead_s"), OPEN_LEAD_S),
+        "close_lag_s": _num(plan.get("close_lag_s"), CLOSE_LAG_S),
         "event_ms": plan["event_ms"],
         "event": plan["event"],
         "open_ms": plan["open_ms"],
@@ -546,13 +580,21 @@ def _load() -> None:
                                  "schedule it again as a market trade")
             row["closer"] = True
             row.setdefault("positions", row.get("orders", 1))
-            # The T-5 / T+21 window is policy, not per-plan data.  A plan
-            # saved under an older window used to keep its stale close_ms and
-            # display a close time the closer would never honour.
+            # The window is PER PLAN now.  A plan saved before the offsets
+            # existed gets the defaults; a plan saved with custom offsets
+            # keeps them, and its open_ms / close_ms are re-derived from
+            # them so the display and the closer agree.
             try:
                 event_ms = int(row["event_ms"])
-                row["open_ms"] = event_ms - int(OPEN_LEAD_S * 1000)
-                row["close_ms"] = event_ms + int(CLOSE_LAG_S * 1000)
+                lead = min(OPEN_LEAD_MAX_S,
+                           max(OPEN_LEAD_MIN_S,
+                               _num(row.get("open_lead_s"), OPEN_LEAD_S)))
+                lag = min(CLOSE_LAG_MAX_S,
+                          max(CLOSE_LAG_MIN_S,
+                              _num(row.get("close_lag_s"), CLOSE_LAG_S)))
+                row["open_lead_s"], row["close_lag_s"] = lead, lag
+                row["open_ms"] = event_ms - int(round(lead * 1000))
+                row["close_ms"] = event_ms + int(round(lag * 1000))
             except (KeyError, TypeError, ValueError):
                 pass
             with _plans_lock:
@@ -577,7 +619,8 @@ def _run(pid: str, cancel: threading.Event) -> None:
     if not plan:
         return
     event_ts = plan["event_ms"] / 1000.0
-    open_at = event_ts - OPEN_LEAD_S
+    lead, lag = _window(plan)
+    open_at = event_ts - lead
     try:
         if plan.get("fired_ms") or plan.get("fire_started_ms"):
             # Restarted after the entry started: never fire it twice.
@@ -593,6 +636,8 @@ def _run(pid: str, cancel: threading.Event) -> None:
                    "opened": plan.get("opened"),
                    "rejected": plan.get("rejected")}
         else:
+            if str(plan.get("mode", "")) == "full_margin":
+                _warm_margin(plan, open_at, cancel)
             _sleep_until(open_at, cancel)
             if cancel.is_set():
                 return
@@ -608,7 +653,7 @@ def _run(pid: str, cancel: threading.Event) -> None:
                 margin_source=out.get("margin_source",
                                       plan.get("margin_source")),
                 fired_ms=_now_ms())
-        _sleep_until(event_ts + CLOSE_LAG_S, cancel)
+        _sleep_until(event_ts + lag, cancel)
         if cancel.is_set():
             return
         _update(pid, status="closing", clip_ms=_now_ms())
@@ -628,6 +673,34 @@ def _run(pid: str, cancel: threading.Event) -> None:
             _cancels.pop(pid, None)
 
 
+def _warm_margin(plan: dict, open_at: float,
+                 cancel: threading.Event) -> None:
+    """Prime the broker margin rate shortly before the entry.
+
+    Full-margin sizing asks the EA's OrderCalcMargin first; on a cold
+    cache that is a 1.5 s round trip spent between the entry deadline and
+    the OPEN batch.  This thread asks WARM_LEAD_S before the fire, so the
+    sizing at T-5 s is a cache hit.  A cancelled plan asks nothing.
+    """
+    pid = str(plan.get("id", "?"))
+
+    def _worker() -> None:
+        delay = (open_at - WARM_LEAD_S) - time.time()
+        if delay > 0 and cancel.wait(delay):
+            return
+        try:
+            ok = marketexe.warm_margin(int(plan["account"]),
+                                       str(plan["symbol"]),
+                                       str(plan.get("side", "BUY")))
+            log.debug(f"news plan {pid}: margin warm-up "
+                      f"{'ok' if ok else 'unavailable'}")
+        except Exception as exc:
+            log.debug(f"news plan {pid}: margin warm-up failed: {exc}")
+
+    threading.Thread(target=_worker, daemon=True,
+                     name=f"news-warm-{pid}").start()
+
+
 def _fire(pid: str) -> dict:
     with _plans_lock:
         plan = dict(_plans.get(pid) or {})
@@ -640,7 +713,8 @@ def _fire(pid: str) -> dict:
     side = str(plan.get("side", "BUY")).upper()
     mode = str(plan.get("mode", "orders"))
     lot = float(plan["lot"])
-    close_at = plan["event_ms"] / 1000.0 + CLOSE_LAG_S
+    _lead, lag = _window(plan)
+    close_at = plan["event_ms"] / 1000.0 + lag
     deadline = time.monotonic() + max(0.0, close_at - 0.75 - time.time())
     try:
         if mode == "full_margin":
@@ -704,8 +778,14 @@ def _close(account: int) -> tuple[float, str]:
 
 
 def plan_event(account: int, symbol: str, lot: float, side: str,
-               mode: str, positions: int, event: dict) -> dict:
-    """Arm one news event: market entry at T-5 s, mandatory flat at T+21 s.
+               mode: str, positions: int, event: dict,
+               open_lead_s: float | None = None,
+               close_lag_s: float | None = None) -> dict:
+    """Arm one news event: market entry before the release, flat after it.
+
+    `open_lead_s` and `close_lag_s` place this plan's entry/exit around the
+    release (defaults T-5 s / T+21 s).  They are validated and stored on
+    the plan, so the entry, the closer and the panel all use one window.
 
     `event` is the calendar row the panel selected (dt_ms/dt, title,
     currency, impact); it is copied into the plan so a later feed refresh
@@ -736,14 +816,22 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
         raise ValueError(f"positions must be 1..{marketexe.MAX_POSITIONS}")
     if mode == "full_margin":
         positions = 0
+    lead = OPEN_LEAD_S if open_lead_s is None else float(open_lead_s)
+    lag = CLOSE_LAG_S if close_lag_s is None else float(close_lag_s)
+    if not OPEN_LEAD_MIN_S <= lead <= OPEN_LEAD_MAX_S:
+        raise ValueError(f"open before release must be {OPEN_LEAD_MIN_S:g}"
+                         f"..{OPEN_LEAD_MAX_S:g} s (got {lead:g})")
+    if not CLOSE_LAG_MIN_S <= lag <= CLOSE_LAG_MAX_S:
+        raise ValueError(f"close after release must be {CLOSE_LAG_MIN_S:g}"
+                         f"..{CLOSE_LAG_MAX_S:g} s (got {lag:g})")
     ms = _event_ms(event.get("dt_ms", event.get("dt")))
     if ms is None:
         raise ValueError("event needs a release time")
     now = _now_ms()
-    # Bound by the ENTRY window, not the close lag: with a T+21 s closer an
-    # event 15 s old would otherwise still arm, fire its entry immediately and
-    # be flat seconds later - a guaranteed loss, not a news trade.
-    if ms <= now - int(OPEN_LEAD_S * 1000):
+    # Bound by THIS plan's entry offset, not the close lag: an event whose
+    # entry time already passed would otherwise arm, fire immediately and be
+    # flat seconds later - a guaranteed loss, not a news trade.
+    if ms <= now - int(lead * 1000):
         raise ValueError("that release is already over - slide to the next one")
     with _plans_lock:
         for other in _plans.values():
@@ -776,8 +864,10 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
             "previous": str(event.get("previous", "-")),
             "country": str(event.get("country", "")),
         },
-        "open_ms": ms - int(OPEN_LEAD_S * 1000),
-        "close_ms": ms + int(CLOSE_LAG_S * 1000),
+        "open_lead_s": round(lead, 3),
+        "close_lag_s": round(lag, 3),
+        "open_ms": ms - int(round(lead * 1000)),
+        "close_ms": ms + int(round(lag * 1000)),
         "status": "scheduled",
         "detail": "",
         "created_ms": now,
@@ -823,9 +913,10 @@ def cancel(pid: str) -> dict:
         if (plan.get("fired_ms") or plan.get("fire_started_ms")
                 or status in ("fired", "firing", "closing", "closed",
                               "placed")):
+            _lead, lag = _window(plan)
             raise ValueError(
                 f"plan {pid} already fired - nothing to cancel; the mandatory "
-                f"closer still runs at T+21 s")
+                f"closer still runs at T+{lag:g} s")
         plan["status"] = "cancelled"
     ev = _cancels.get(str(pid))
     if ev is not None:
@@ -889,7 +980,8 @@ def start() -> None:
     for plan in pending:
         pid = plan["id"]
         started = bool(plan.get("fired_ms") or plan.get("fire_started_ms"))
-        if plan["event_ms"] + int(CLOSE_LAG_S * 1000) <= now:
+        _lead, lag = _window(plan)
+        if plan["event_ms"] + int(round(lag * 1000)) <= now:
             if started:
                 # The entry already went in (or was in flight) before the
                 # restart.  The mandatory closer must still run now.

@@ -267,6 +267,23 @@ def margin_per_lot(account: int, symbol: str, side: str = "BUY",
     return _margin_per_lot_detail(account, symbol, side, meta, funds)[0]
 
 
+def warm_margin(account: int, symbol: str, side: str = "BUY") -> bool:
+    """Fill the broker margin-rate cache for an entry that is about to fire.
+
+    The FIRST MARGIN round trip costs up to the EA timeout (1.5 s).  Paid
+    inside a news window it delays the OPEN batch itself, because sizing
+    runs before the wave is written.  Called a few seconds early, the
+    sizing at fire time is a cache hit and the batch goes out immediately.
+    """
+    try:
+        meta = symbol_meta(int(account), symbol)
+        broker = str(meta.get("broker_symbol") or symbol)
+        return _broker_margin_rate(int(account), broker, side, meta) is not None
+    except Exception as exc:
+        log.debug(f"marketexe: margin warm-up failed: {exc}")
+        return False
+
+
 def _floor_step(value: float, step: float) -> float:
     if step is None or step <= 0:
         return max(0.0, float(value))
@@ -418,6 +435,8 @@ def full_margin_sizing(account: int, symbol: str, side: str,
     per_lot, source, note = _margin_per_lot_detail(
         account, symbol, side, meta, funds)
     free = _f(funds.get("margin_free"))
+    equity = _f(funds.get("equity"))
+    used = _f(funds.get("margin"))
     # The account is "known" when the terminal header was read and the
     # broker reported a positive balance (margin_free can be stale or be
     # 0 on an old SpotDump that has not yet reported it - that does NOT
@@ -425,13 +444,20 @@ def full_margin_sizing(account: int, symbol: str, side: str,
     # auto-size a full-margin basket.  Only missing header + no balance
     # is truly unusable.
     known = bool(funds.get("known")) and per_lot > 0
-    if known and free is None:
-        # margin_free field never arrived - infer from equity and leverage
-        # when the header carries them (the formula is the broker floor).
-        lev = funds.get("leverage")
-        equity = funds.get("equity")
-        if lev and equity is not None and float(lev) > 0 and equity > 0:
-            free = equity / float(lev)
+    if known and (free is None
+                  or (free <= 0 and (used is None or used <= 0)
+                      and equity is not None and equity > 0)):
+        # margin_free never arrived - or it still reads 0 on a header that
+        # has not reported it yet - while no margin is in use.  That is a
+        # FUNDED account: the whole equity is free margin, and reading the
+        # 0 as "not enough free margin" refused to size it.
+        if equity is not None and equity > 0:
+            free = max(0.0, equity - (used or 0.0))
+        else:
+            lev = funds.get("leverage")
+            basis = _f(funds.get("balance"))
+            if lev and float(lev) > 0 and basis and basis > 0:
+                free = basis / float(lev)
     out = {
         "account": int(account),
         "symbol": symbol,
@@ -460,12 +486,22 @@ def full_margin_sizing(account: int, symbol: str, side: str,
         "topup_positions": 0,
         "topup_margin": 0.0,
         "requested": 0,
+        # What the broker's smallest tradable lot costs, and how much of
+        # that the account is short: the NO FIT message states both instead
+        # of leaving the operator to guess why a funded account refuses.
+        "min_lot": 0.0,
+        "min_lot_margin": 0.0,
+        "shortfall": 0.0,
     }
     if not out["known"] or per_lot <= 0 or vmin <= 0:
         return out
     unit = _unit_lot(vmin, step)
     if unit <= 0:
         return out
+    out["min_lot"] = round(unit, 10)
+    out["min_lot_margin"] = round(per_lot * unit, 2)
+    if free is not None:
+        out["shortfall"] = round(max(0.0, per_lot * unit - free), 2)
     budget = free * reserve
     total_lots = _floor_step(budget / per_lot, step)
     # The safety factor must never be the reason the broker minimum does

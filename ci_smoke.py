@@ -78,8 +78,12 @@ APIS = ["/api/dashboard", "/api/panel", "/api/spots", "/api/accounts",
 
 
 def fetch(url: str, timeout: float = 10.0) -> tuple[int, bytes]:
+    req = urllib.request.Request(url)
+    token = os.getenv("MT5_API_TOKEN", "").strip()
+    if token:
+        req.add_header("X-API-Token", token)
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
@@ -148,6 +152,35 @@ def news_timing() -> None:
         f"CLOSE_LAG_S is {news.CLOSE_LAG_S}, expected 21")
     assert news.CLOSE_RETRY_S > 0, (
         "CLOSE_RETRY_S must stay positive - the closer retries after T+21 s")
+
+    # The window is per plan: an operator can enter earlier/later than the
+    # default and hold for a different time, and the plan's own arithmetic
+    # (open_ms / close_ms) must follow exactly what was asked for.
+    far = int((time.time() + 3600) * 1000)
+    saved = (news._save, news._arm, dict(news._plans))
+    news._load()
+    news._save = lambda: None
+    news._arm = lambda pid: None
+    try:
+        news._plans.clear()
+        row = news.plan_event(1, "XAUUSD", 0.01, "BUY", "orders", 1,
+                              {"dt_ms": far}, open_lead_s=12.5,
+                              close_lag_s=40)
+        assert row["open_ms"] == far - 12500, row
+        assert row["close_ms"] == far + 40000, row
+        assert row["open_lead_s"] == 12.5 and row["close_lag_s"] == 40.0, row
+        for bad in ({"open_lead_s": -1}, {"open_lead_s": 601},
+                    {"close_lag_s": 0}, {"close_lag_s": 3601}):
+            try:
+                news.plan_event(1, "XAUUSD", 0.01, "BUY", "orders", 1,
+                                {"dt_ms": far}, **bad)
+            except ValueError:
+                continue
+            raise AssertionError(f"{bad} must be refused")
+    finally:
+        news._plans.clear()
+        news._plans.update(saved[2])
+        news._save, news._arm = saved[0], saved[1]
 
 
 def stopexe_defaults() -> None:
@@ -407,6 +440,23 @@ def marketexe_defaults() -> None:
     finally:
         marketexe._margin_per_lot_detail = exact
     funds["margin_free"] = 1000.0
+
+    # A header that still reports margin_free=0 (EA just started / field not
+    # written yet) must not read as NO FIT while the account holds equity
+    # and uses no margin - that false negative is what told a funded account
+    # it could not afford the broker minimum lot.
+    marketexe._margin_per_lot_detail = lambda *a, **k: (1012.0, "broker", "test")
+    try:
+        funds.update({"margin_free": 0.0, "margin": 0.0, "equity": 1000.0})
+        fresh = marketexe.full_margin_sizing(1, "XAUUSDc", "BUY")
+        assert fresh["known"] and fresh["positions"] >= 1, fresh
+        assert fresh["free_margin"] == 1000.0, fresh
+        assert fresh["min_lot_margin"] == 10.12, fresh
+        assert fresh["shortfall"] == 0.0, fresh
+    finally:
+        marketexe._margin_per_lot_detail = exact
+        funds.update({"margin_free": 1000.0, "margin": 0.0})
+        funds.pop("margin", None)
 
     class FakeSender:
         def __init__(self, capacity: int):
