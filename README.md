@@ -434,18 +434,43 @@ python monitor.py                                  # live dual-account book
 | `MT5_NO_LAUNCH_JITTER` | unset | Set to `1` to disable anti-detect launch jitter |
 | `MT5_RUN_KEEP_TERMINALS` | unset | Set to `1` so `run.sh` Ctrl+C keeps terminals running |
 | `MT5_CORS_ORIGIN` | unset | Exact origin allowed to call the API cross-origin (see Security) |
+| `MT5_API_TOKEN` | unset | Require this bearer token on every page/API call (`Authorization: Bearer`, `X-API-Token`, `?token=` or the cookie set by the first browser visit). `/health` stays reachable but redacts account details |
 | `MT5_WEB_HOST` / `MT5_WEB_PORT` | `127.0.0.1` / `8000` | Web panel bind address |
+| `MT5_WEB_THREADS` | `32` | Waitress worker threads; raise it if execution calls starve the polls |
+| `MT5_WEB_CONNECTION_LIMIT` | `256` | Maximum accepted connections |
+| `MT5_WEB_CHANNEL_TIMEOUT` | `300` | Seconds an idle keep-alive connection is held for the tunnel |
 | `DATABASE_URL` | unset | PostgreSQL DSN; SQLite (`trades.db`) is used when unset |
 
 ## Security
 
-The web panel has **no authentication**. Every `/api/trade`, `/api/close`
-and `/api/schedule` call moves real money, so:
+The web panel is **unauthenticated unless `MT5_API_TOKEN` is set**. Every
+`/api/trade`, `/api/close` and `/api/schedule` call moves real money, so:
 
-- keep it bound to `127.0.0.1` (the default) and do not port-forward it;
+- keep it bound to `127.0.0.1` (the default) and only expose it through a
+  tunnel that requires the token;
 - anyone with a shell on the machine can trade your accounts;
 - cross-origin requests are refused. Set `MT5_CORS_ORIGIN` to one exact
   origin only if an external dashboard genuinely needs it - never `*`.
+
+### Remote access (ngrok / Cloudflare)
+
+Start the app with a token, then launch one tunnel:
+
+```bash
+export MT5_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+./run.sh
+./tunnel.sh auto        # ngrok if configured, else cloudflared
+# or: ./tunnel.sh ngrok | ./tunnel.sh cloudflare | ./tunnel.sh status | ./tunnel.sh stop
+```
+
+Open the printed `https://.../?token=...` once on the phone; the token is
+stored as an HttpOnly cookie and removed from the address bar. The
+launcher refuses to expose the app when `MT5_API_TOKEN` is unset (override
+only for a throwaway test with `TUNNEL_ALLOW_ANONYMOUS=1`). Useful knobs:
+`NGROK_REGION=eu|ap|au|sa|jp|in`, `NGROK_DOMAIN=...` with
+`NGROK_POOLING=1` for a reserved endpoint, and `CF_TUNNEL_TOKEN` /
+`CF_TUNNEL_NAME` + `CF_HOSTNAME` for a named Cloudflare tunnel. Logs and
+pid files live in `data/tunnel/`.
 
 Starting `app.py` never places a trade by itself: every order originates
 from an explicit panel click, a stored schedule or an explicitly armed

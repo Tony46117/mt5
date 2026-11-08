@@ -31,7 +31,7 @@ SEP = "=" * 100
 # A resolved terminal binding is reused this long.  scan_terminals() globs
 # the prefix and stats every candidate tree, and the monitor runs at 10 Hz.
 TERM_TTL_S = 2.0
-# Closes the monitor saw itself, kept per day across restarts.
+# Closes this monitor saw itself, kept for the life of this run.
 CLOSED_MAX = 200
 # How often the SCREEN may be repainted (data is still polled every
 # --interval).  A table of prices that changes ten times a second reads as
@@ -80,22 +80,6 @@ def read_positions(inst: int) -> list[dict]:
         return []
     return parse_trades(raw)
 
-def _state_get(key: str, default):
-    """A monitor value persisted across restarts (CLI monitor often restarts)."""
-    try:
-        import database as db
-        v = db.kv_get(f"monitor_{key}")
-        return v if v is not None else default
-    except Exception:
-        return default
-
-def _state_set(key: str, value) -> None:
-    try:
-        import database as db
-        db.kv_set(f"monitor_{key}", value)
-    except Exception:
-        pass
-
 def account_info(inst: int) -> dict:
     login = read_accounts().get(inst, {}).get("login", "")
     term = pick_terminal(login) if login else None
@@ -139,8 +123,8 @@ class Monitor:
         # tickets open at the previous poll -> detected closes
         self._seen: dict[str, dict] = {}
         self._closed: list[dict] | None = None
-        self._closed_day = ""
-        self._day_state: dict | None = None
+        # balance on this run's first frame: the session's P/L baseline
+        self._base_bal: float | None = None
         # Set the first time a login switch lands so load() can tell the
         # difference between a fresh monitor and an ongoing switch.
         self._switch_was_pending = False
@@ -205,13 +189,14 @@ class Monitor:
         self._term_at = now
         return term
 
-    def _read_header(self, path: Path) -> dict:
-        """Read a single header line - the expensive part of load() is
-        parse_trades(), which this never touches."""
-        try:
-            raw = path.read_text(encoding="cp1252", errors="replace")
-        except OSError:
-            return {}
+    def _parse_header(self, raw: str) -> dict:
+        """Header line of an already-read trades.csv body.
+
+        load() reads the file once and feeds the same text to this and to
+        parse_trades(), so the header and the rows always come from the
+        same write - never a balance from one frame and positions from the
+        next.
+        """
         for line in raw.splitlines():
             parts = [p.strip() for p in line.split("\t")]
             if parts and parts[0] == "NONE":
@@ -279,20 +264,28 @@ class Monitor:
                 # session wants the other one.
                 self._switch_was_pending = True
                 self._switch_start = time.monotonic()
-        if stamp == self._stamp and self._rows is not None:
-            # file unchanged AND no pending switch in the last STALE window:
-            # reuse the header, do not blow the header change on a
-            # milliseconds-old trades.csv (the EA writes every second).
-            if not (self._switch_was_pending
-                    and time.monotonic() - self._switch_start < TERM_TTL_S):
-                head = self.last_head
+        # file unchanged AND no pending switch in the last STALE window:
+        # reuse the header, do not blow the header change on a
+        # milliseconds-old trades.csv (the EA writes every second).
+        pending = (self._switch_was_pending
+                   and time.monotonic() - self._switch_start < TERM_TTL_S)
+        if stamp == self._stamp and self._rows is not None and not pending:
+            head = self.last_head
+        else:
+            try:
+                raw = path.read_text(encoding="cp1252", errors="replace")
+            except OSError:
+                raw = ""
+            head = self._parse_header(raw)
+            self.last_head = head or self.last_head
+            if stamp != self._stamp or self._rows is None:
+                # feed changed: the position rows are what the monitor is
+                # for, so parse them here (the file is only re-read when
+                # mtime/size move, not on every 10 Hz poll).
+                self._rows = parse_trades(raw)
+                self._stamp = stamp
             else:
                 self._switch_was_pending = False
-        else:
-            head = self._read_header(path)
-            self.last_head = head or self.last_head
-            self._rows = parse_trades(raw) if False else self._rows
-            self._stamp = stamp
         if not head:
             head = self.last_head
         # A switch just landed: keep the NEW header and its balances, drop the
@@ -304,6 +297,10 @@ class Monitor:
             self.prev_pl = None
             self.prev_bal = self.prev_eq = None
             self.prev_mtime = 0.0
+            # a different login's balance is not this run's baseline
+            self._base_bal = None
+            self._closed = None
+            self._seen = {}
         head = head or self.last_head
         status = self.identity_status(head)
         if self.strict_identity and status != "verified":
@@ -311,13 +308,14 @@ class Monitor:
         return head, self._rows or [], mtime, status
 
     def closed_today(self) -> list[dict]:
-        """Positions this monitor saw close today (persisted)."""
-        today = dt.date.today().isoformat()
-        if self._closed is None or self._closed_day != today:
-            state = _state_get(f"closed_{self.inst}", {})
-            rows = state.get("rows") if state.get("day") == today else []
-            self._closed = list(rows or [])
-            self._closed_day = today
+        """Positions this monitor has seen close since it started.
+
+        In memory only: a fresh run starts with an empty list, so the screen
+        reports this session's closes instead of replaying the ones an
+        earlier run already booked.
+        """
+        if self._closed is None:
+            self._closed = []
         return self._closed
 
     def _record_closed(self, gone: list[dict]) -> None:
@@ -331,29 +329,23 @@ class Monitor:
                          "net": round(f(r["pl"]) + f(r["swap"]), 2),
                          "time": now})
         del rows[:-CLOSED_MAX]
-        _state_set(f"closed_{self.inst}", {"day": self._closed_day, "rows": rows})
 
     def realized(self, head: dict) -> float | None:
-        """Closed P/L since today's first read, or None without a balance.
+        """Closed P/L since this monitor started, or None without a balance.
 
         The broker's own balance is the authority: balance minus the balance
-        at the day's first read is the closed P/L with swap and commission
-        already in it - including trades that closed while no monitor was
-        running.  Net then adds the floating P/L to it, so the header and the
-        position table can never disagree.
+        on this run's first frame is the closed P/L with swap and commission
+        already in it.  The baseline lives in memory only, so starting the
+        monitor afresh always opens at CLOSED 0.00 and NET = floating - it
+        never replays a previous run's booked result.  Net then adds the
+        floating P/L, so the header and the position table cannot disagree.
         """
         bal = f(head.get("balance", ""))
         if not head or not bal:
             return None
-        today = dt.date.today().isoformat()
-        if self._day_state is None:
-            self._day_state = _state_get(f"day_{self.inst}", {}) or {}
-        state = self._day_state
-        if state.get("day") != today or not f(state.get("balance", "")):
-            state = {"day": today, "balance": bal}
-            self._day_state = state
-            _state_set(f"day_{self.inst}", state)
-        return bal - f(state["balance"])
+        if self._base_bal is None:
+            self._base_bal = bal
+        return bal - self._base_bal
 
     def detect_changes(self, head: dict, trades: list[dict], mtime: float) -> bool:
         changed = False
@@ -437,7 +429,7 @@ class Monitor:
         if seen_closed:
             wins = sum(1 for c in seen_closed if c["net"] > 0)
             last = seen_closed[-1]
-            out.append(f"{DIM}closed today {len(seen_closed)} "
+            out.append(f"{DIM}closed this run {len(seen_closed)} "
                        f"({wins}W/{len(seen_closed) - wins}L)   last "
                        f"{last['symbol']} {last['side']} {last['lot']} "
                        f"{last['net']:>+8.2f} at {last['time']}{RESET}")

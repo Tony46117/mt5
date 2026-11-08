@@ -13,6 +13,10 @@ Two coding agents are editing this working tree at the same time
 
 ## opencode
 
+- Phone trading shell in `front.py` (2026-11-03): the panel now gets an
+  account switch bar plus a fixed bottom SELL/BUY dock below 900 px, and
+  the page viewport/gestures are locked so accidental zoom or
+  pull-to-refresh cannot interrupt execution. Desktop markup is unchanged.
 - Fixing the Factory calendar fallback in `factory.py` plus the
   `_factory_news_worker` hunk in `app.py`.
 - The old offline fallback invented "High Impact Release" events for
@@ -42,3 +46,16 @@ Two coding agents are editing this working tree at the same time
 - Check `git status` / `git diff` before staging or committing; only stage
   files you actually changed.
 - If you need to change a file the other agent owns, add a note here first.
+
+## API speed + tunnel launch (2026-11-07)
+
+- opencode owns this change set: optional `MT5_API_TOKEN` auth gate in
+  `app.py`, waitress thread/connection tuning in `config.py` + `app.py`,
+  in-flight poll guards and poll timeouts in `front.py`, and a new
+  `tunnel.sh` launcher for ngrok/cloudflared.
+- The `app.py` hunks are additive (auth middleware, health redaction,
+  waitress options); gzip, rate-limit and all route bodies are untouched.
+  Freebuff's gzip/UI work stays as-is.
+- `ci_smoke.py` needed one additive line for the same reason: its HTTP
+  helper now sends `X-API-Token` when `MT5_API_TOKEN` is exported, so a
+  token-gated shell can still run the page/API smoke checks.

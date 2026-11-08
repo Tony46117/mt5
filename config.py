@@ -52,7 +52,16 @@ BRIDGE_COOLDOWN_SECONDS = int(os.getenv("MT5_BRIDGE_COOLDOWN_SECONDS", "120"))
 WEB_HOST = os.getenv("MT5_WEB_HOST", "127.0.0.1")
 WEB_PORT = int(os.getenv("MT5_WEB_PORT", "8000"))
 WEB_WORKERS = int(os.getenv("MT5_WEB_WORKERS", "4"))
-WEB_THREADS = int(os.getenv("MT5_WEB_THREADS", "8"))
+# The panel (600 ms), charts (250 ms), dashboard (1 s) and position book
+# (1.5 s) all poll over the same tunnel.  Eight threads let a couple of
+# 8-20 s execution calls starve every poll (waitress logged queue depth
+# 25+), so the default now leaves plenty of headroom.  Tune with
+# MT5_WEB_THREADS; each thread is idle most of the time (blocking I/O).
+WEB_THREADS = int(os.getenv("MT5_WEB_THREADS", "32"))
+WEB_CONNECTION_LIMIT = int(os.getenv("MT5_WEB_CONNECTION_LIMIT", "256"))
+# Longer than the ngrok/cloudflared idle keep-alive so a tunnel reuses one
+# local connection instead of reconnecting between polls.
+WEB_CHANNEL_TIMEOUT = int(os.getenv("MT5_WEB_CHANNEL_TIMEOUT", "300"))
 
 SCHEDULER_POLL_SECONDS = float(os.getenv("MT5_SCHEDULER_POLL", "0.2"))
 SCHEDULER_STAGGER_SECONDS = float(os.getenv("MT5_SCHEDULER_STAGGER", "0.5"))
@@ -418,6 +427,8 @@ class Config:
     web_port: int = WEB_PORT
     web_workers: int = WEB_WORKERS
     web_threads: int = WEB_THREADS
+    web_connection_limit: int = WEB_CONNECTION_LIMIT
+    web_channel_timeout: int = WEB_CHANNEL_TIMEOUT
 
     scheduler_poll_seconds: float = SCHEDULER_POLL_SECONDS
     scheduler_stagger_seconds: float = SCHEDULER_STAGGER_SECONDS
@@ -449,6 +460,12 @@ def validate_config() -> list[str]:
         errors.append(f"No MT5 installation found at {CONFIG.mt5_dir} or {CONFIG.mt5_dir2}")
     if CONFIG.web_port < 1 or CONFIG.web_port > 65535:
         errors.append(f"Invalid web port: {CONFIG.web_port}")
+    if CONFIG.web_threads < 1:
+        errors.append(f"Invalid web threads: {CONFIG.web_threads}")
+    if CONFIG.web_connection_limit < 1:
+        errors.append(f"Invalid connection limit: {CONFIG.web_connection_limit}")
+    if CONFIG.web_channel_timeout < 1:
+        errors.append(f"Invalid channel timeout: {CONFIG.web_channel_timeout}")
     return errors
 
 class _ColorFormatter(logging.Formatter):
