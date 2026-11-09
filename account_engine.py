@@ -580,7 +580,21 @@ class TerminalWorker(threading.Thread):
         except Exception:
             cur = {}
         cur_login = str(cur.get("login", ""))
-        if cur_login == login and self._authorized(login, cur, 0.0):
+        # A header that is no longer being written is not a running login.
+        # After a terminal reboot the PREVIOUS account's trades.csv (login,
+        # currency, balance) is still on disk until the new process reports,
+        # so trusting it claimed "verified without a restart" for a terminal
+        # that had in fact logged out - observed live: terminal 2 was four
+        # minutes into a restart with no authorization in its journal, and the
+        # engine still answered "already on 55073041 - verified without a
+        # restart".  A dead feed means the real check (restart into the
+        # credentials) has to run instead.
+        try:
+            feed_fresh = _spot().feed_age(self.inst) < 5.0
+        except Exception:
+            feed_fresh = False
+        if (cur_login == login and feed_fresh
+                and self._authorized(login, cur, 0.0)):
             accs = session.load()
             accs[self.inst] = {"login": login, "password": password,
                                "server": server}

@@ -243,9 +243,15 @@ def header_for(inst: int) -> dict:
         # Only fall through to the global pick when the own file is empty.
         return own
     if login:
-        term = pick_terminal(login)
-        if term:
-            return read_header(term["trades_path"])
+        # Never borrow the sibling terminal's header while this slot has an
+        # expected login: during a switch the target account is often ALREADY
+        # logged in on the other slot, so pick_terminal(want) returns that
+        # sibling and its fresh header made a switch that had not even
+        # finished report "logged into <login> [live] (matched in 1s)" while
+        # this terminal was still restarting on the old account (observed
+        # live on T1 -> 55073041).  The own tree is the only truth here: an
+        # empty file means "keep waiting", not "ask the other terminal".
+        return own or {}
     if inst == 1 and not login:
         # Only fall back to "whatever a terminal is showing" when the session
         # has no expected account.  With an expected login, a foreign or stale

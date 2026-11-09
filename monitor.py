@@ -68,22 +68,44 @@ def parse_trades(raw: str) -> list[dict]:
 
 def read_positions(inst: int) -> list[dict]:
     login = read_accounts().get(inst, {}).get("login", "")
-    term = pick_terminal(login) if login else None
-    if not term:
+    path = _own_trades_path(inst)
+    if not path:
         return []
     try:
-        raw = term["trades_path"].read_text(encoding="cp1252", errors="replace")
+        raw = path.read_text(encoding="cp1252", errors="replace")
     except OSError:
         return []
-    head = read_header(term["trades_path"])
+    head = read_header(path)
     if not head or head.get("login") != login:
         return []
     return parse_trades(raw)
 
+def _own_trades_path(inst: int):
+    """This slot's OWN terminal file: slot 1 is terminal 1, slot 2 terminal 2.
+
+    Resolving a slot by pick_terminal(login) is wrong: the same login can be
+    running on the OTHER terminal (both slots on one server mid-switch), and
+    the panel then reported the sibling's balance under this slot number.
+    """
+    try:
+        return TERMINALS[int(inst)]["dir"] / "MQL5" / "Files" / "trades.csv"
+    except Exception:
+        return None
+
+
 def account_info(inst: int) -> dict:
     login = read_accounts().get(inst, {}).get("login", "")
-    term = pick_terminal(login) if login else None
-    if not term or read_header(term["trades_path"]).get("login") != login:
+    path = _own_trades_path(inst)
+    head = read_header(path) if path else {}
+    switch_note = ""
+    if head and str(head.get("login", "")) != login:
+        # The slot was re-pointed (account switch) but this terminal is still
+        # finishing its restart into the new login: report what it is really
+        # running right now instead of "EA not running" for the target.
+        switch_note = (f"terminal is on {head.get('login')} - slot expects "
+                       f"{login or '?'}")
+        login = str(head.get("login", ""))
+    if not head or str(head.get("login", "")) != login:
         # No EA header for this account.  MT5 itself may be logged in (its
         # journal says so) on a server that never delivers bars/ticks - that
         # is an EA that never started, NOT an "ECN/raw leverage quirk" and
@@ -122,8 +144,8 @@ def account_info(inst: int) -> dict:
                 "age_s": round(age, 2),
                 "identity_ok": False,
                 "trade_disabled": False}
-    head = read_header(term["trades_path"])
-    return {"login": head.get("login", ""), "server": head.get("server", ""),
+    head = read_header(path)
+    out = {"login": head.get("login", ""), "server": head.get("server", ""),
             "currency": head.get("currency", "") or "",
             "ea_missing": False, "syncing": False, "note": "",
             "live": True, "age_s": 0.0, "identity_ok": True,
@@ -140,6 +162,10 @@ def account_info(inst: int) -> dict:
             "holder": head.get("holder", "") or "",
             "broker": head.get("broker", "") or "",
             "leverage": head.get("leverage", "") or ""}
+    if switch_note:
+        out["note"] = switch_note
+        out["identity_ok"] = False
+    return out
 
 class Monitor:
 
