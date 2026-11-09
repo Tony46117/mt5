@@ -2435,6 +2435,9 @@ function updAcc(n){const a=(P.accounts||{})[n]||{};
  /* login 0 = MT5's logged-out marker: show LOGOUT, never fake LIVE + 0.00 */
  const loggedOut=(String(a.login||'')===''||String(a.login||'')==='0');
  const syncing=!!a.syncing;
+ /* MT5 may be authorized while the EA never started (server sends no data).
+    That is not "syncing" and not a leverage quirk - say it plainly. */
+ const noEa=!!a.ea_missing;
  $id('live'+n).className=syncing?'dot warn':dot(a.live&&!loggedOut,num(a.age_s)>0&&num(a.age_s)<60);
  $id('login'+n).textContent=a.login||'-';
  $id('server'+n).textContent=a.server||'-';
@@ -2448,9 +2451,9 @@ function updAcc(n){const a=(P.accounts||{})[n]||{};
  $id('mg'+n).textContent=fmt(a.margin);
  $id('mgf'+n).textContent=fmt(a.margin_free);
  $id('mgl'+n).textContent=num(a.margin_level)>0?fmt(a.margin_level,1)+'%':'-';
- $id('lev'+n).textContent=syncing?'syncing...':(a.leverage||'-');
+ $id('lev'+n).textContent=noEa?'EA not running':(syncing?'syncing...':(a.leverage||'-'));
  const sp=a.spreads||{};
- $id('spread'+n).innerHTML=(syncing?'<span class="chip" style="background:var(--yellow);color:#1a1300">SYNC <b>PENDING</b></span>':'')+['EURUSD','GBPUSD','XAUUSD']
+ $id('spread'+n).innerHTML=(noEa?'<span class="chip" style="background:#ef4444;color:#fff">NO EA FEED</span>':(syncing?'<span class="chip" style="background:var(--yellow);color:#1a1300">SYNC <b>PENDING</b></span>':''))+['EURUSD','GBPUSD','XAUUSD']
   .filter(k=>sp[k]!=null)
   .map(k=>'<span class="chip">'+k+' <b>'+fmt(sp[k],0)+' pts</b></span>').join('')+
   '<span class="chip">FEED <b>'+(a.live?'LIVE':'STALE')+'</b></span>';
@@ -3000,7 +3003,13 @@ function engState(s){
  if(s.running){const tgt=(s.running.args||{}).login||'';
   return '<span style="color:var(--yellow,#eab308)">● '+esc(s.running.op)+
    (tgt?' '+esc(tgt):'')+'…</span>'}
- if(s.verified)return '<span style="color:#22c55e">● synced</span>';
+ /* verified only means MT5's own journal proves the login - it says
+    nothing about the EA. An authorized account with no feed has no
+    balance, no positions and cannot trade, so never label it "synced". */
+ if(s.no_ea)return '<span style="color:#ef4444">● authorized - EA NOT RUNNING</span>';
+ if(s.syncing)return '<span style="color:var(--yellow,#eab308)">● authorized - syncing</span>';
+ if(s.verified&&s.feed_age_s!=null&&s.feed_age_s<5)return '<span style="color:#22c55e">● synced</span>';
+ if(s.verified)return '<span style="color:var(--yellow,#eab308)">● authorized - NO FEED</span>';
  if(s.phantom)return '<span style="color:#ef4444">● NOT LOGGED IN</span>';
  if(s.login)return '<span style="color:var(--yellow,#eab308)">● adopted '+esc(s.login)+'</span>';
  return '<span class="mut">○ logged out</span>'}
@@ -3023,8 +3032,13 @@ function engRender(){
     'MT5 has never seen server '+esc(srv)+' and has no access point - '+
     'logins to it cannot connect '+
     '<button class="btn mini blue" onclick="engApOpen(\\''+esc(srv)+'\\')">ADD ACCESS POINT</button></div>'
+   :(s.no_ea?'<div class="mut sub" style="width:100%;color:#ef4444;padding-top:4px">'+
+     'MT5 accepted '+esc(s.login||srv)+' on '+esc(srv)+', but this server sends no '+
+     'bars/ticks here, so SpotDump never starts: no balance, no positions, no '+
+     'trading. Market Watch quotes alone are not enough - the chart must print.'+
+     '</div>'
    :(s.access_point?'<div class="mut sub" style="width:100%;padding-top:4px">'+
-     'via access point '+esc(s.access_point)+'</div>':'');
+     'via access point '+esc(s.access_point)+'</div>':''));
   return '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;'+
    'padding:10px;background:var(--panel)">'+
    '<b>T'+s.terminal+'</b>'+

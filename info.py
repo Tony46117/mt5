@@ -154,6 +154,17 @@ def snapshot() -> dict:
             head = {}
         expected = accs.get(inst, {}).get("login", "?")
         age = feed_age(inst)
+        # No header at all: MT5 can still be authorized (journal proof) on a
+        # server that sends no bars/ticks.  That is not a logged-in account
+        # and it is not an "ECN/raw" quirk either - say exactly what it is.
+        ea_missing = False
+        if not head and expected and expected != "?":
+            try:
+                import time as _time
+                from spot import last_auth_success as _auth_ok
+                ea_missing = bool(_auth_ok(inst, expected, _time.time() - 1800.0))
+            except Exception:
+                ea_missing = False
         out["feeds"][f"age_{inst}"] = round(age, 2)
         out["feeds"][f"running_{inst}"] = term_running(inst)
         cur = head.get("currency", "") or ""
@@ -235,11 +246,20 @@ def snapshot() -> dict:
         out["accounts"][str(inst)] = {
             "terminal": inst,
             "login": login_got or expected,
-            "holder": holder or ("? (not reported by live server)" if tmode == "real" and not holder else "?"),
-            "broker": broker or ("? (not reported by live server)" if tmode == "real" and not broker else "?"),
+            "holder": holder or ("EA not running - no data" if ea_missing else
+                                 ("? (not reported by live server)" if tmode == "real" and not holder else "?")),
+            "broker": broker or ("EA not running - no data" if ea_missing else
+                                 ("? (not reported by live server)" if tmode == "real" and not broker else "?")),
             "server": head.get("server", "") or accs.get(inst, {}).get("server", "?"),
             "currency": currency,
-            "leverage": f"1:{lev_raw}" if lev_raw and lev_raw != "0" else "not reported (ECN/raw)",
+            "ea_missing": ea_missing,
+            "note": (f"MT5 accepted {expected} on {accs.get(inst, {}).get('server', '?')} "
+                     f"but the terminal sends no bars/ticks, so SpotDump never "
+                     f"started: no balance, no positions, no trading"
+                     if ea_missing else ""),
+            "leverage": (f"1:{lev_raw}" if lev_raw and lev_raw != "0" else
+                         ("EA not running (no data)" if ea_missing else
+                          "not reported (ECN/raw)")),
             "trade_mode": tmode,
             "margin_mode": mmode,
             "balance": round(bal, 2),
@@ -260,7 +280,8 @@ def snapshot() -> dict:
             "mql_allowed": mql_allowed,
             "account_trade_allowed": trade_allowed,
             "identity_ok": bool(login_got) and login_got == expected,
-            "syncing": bool(login_got) and login_got == expected and not cur,
+            "syncing": bool(ea_missing) or (bool(login_got) and login_got == expected
+                                            and not cur),
             "live": age < 5,
             "age_s": round(age, 2),
             "trade_disabled": trade_allowed == "0",
@@ -312,6 +333,13 @@ def render_account(inst: int, head: dict, spots: dict, expected: str) -> str:
     out = [f"{BOLD}TERMINAL {inst}  -  ACCOUNT {login}{RESET}  {link}  "
            f"{DIM}{dt.datetime.now():%H:%M:%S}{RESET}"]
     out.append(acc_line("Identity", f"{id_s}"))
+    no_ea = (login == "-")
+    if no_ea:
+        out.append("")
+        out.append(f"  {RED}{BOLD}[!] NO EA DATA FROM THIS TERMINAL{RESET}")
+        out.append(f"  {RED}    SpotDump is not running for this account, so balance,\n"
+                   f"      positions and trading are unavailable - not an ECN/raw quirk.{RESET}")
+        out.append("")
     # Holder/broker warning for live accounts where server doesn't report these
     if not name and not broker and tmode == "real":
         out.append(acc_line("Holder", f"{YELLOW}? (not reported by live server){RESET}"))
@@ -326,7 +354,9 @@ def render_account(inst: int, head: dict, spots: dict, expected: str) -> str:
     # Leverage: 0/empty means not reported - but right after a login switch
     # with no currency yet the broker simply hasn't synced (not ECN/raw).
     syncing = bool(login and login == expected and not cur)
-    if syncing:
+    if no_ea:
+        out.append(acc_line("Leverage", f"{RED}EA not running - no data{RESET}"))
+    elif syncing:
         out.append(acc_line("Leverage", f"{YELLOW}syncing...{RESET}"))
     elif lev == "0" or not lev:
         out.append(acc_line("Leverage", f"{YELLOW}not reported (ECN/raw account){RESET}"))

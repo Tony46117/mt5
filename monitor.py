@@ -84,13 +84,50 @@ def account_info(inst: int) -> dict:
     login = read_accounts().get(inst, {}).get("login", "")
     term = pick_terminal(login) if login else None
     if not term or read_header(term["trades_path"]).get("login") != login:
-        return {"login": login or "", "server": "", "balance": 0.0, "equity": 0.0,
+        # No EA header for this account.  MT5 itself may be logged in (its
+        # journal says so) on a server that never delivers bars/ticks - that
+        # is an EA that never started, NOT an "ECN/raw leverage quirk" and
+        # not a logged-out slot.  Report exactly that so the panel can say so.
+        age = 999.0
+        ea_missing = False
+        try:
+            import time as _time
+            import spot as _spot
+            age = _spot.feed_age(inst)
+            if login:
+                ea_missing = bool(_spot.last_auth_success(
+                    inst, login, _time.time() - 1800.0))
+        except Exception:
+            ea_missing = False
+        stored = read_accounts().get(inst, {})
+        server = stored.get("server", "")
+        note = ""
+        if ea_missing:
+            note = (f"MT5 accepted {login} on {server or '?'} but the terminal "
+                    f"sends no bars/ticks, so SpotDump never started: no "
+                    f"balance, no positions, no trading")
+        no_data = "EA not running - no data" if ea_missing else ""
+        return {"login": login or "", "server": server,
+                "balance": 0.0, "equity": 0.0,
                 "profit": 0.0, "margin": 0.0, "margin_free": 0.0,
                 "margin_level": 0.0, "positions": 0,
                 "trade_allowed": "1", "mql_allowed": "1",
-                "holder": "", "broker": "", "leverage": ""}
+                "holder": no_data, "broker": no_data,
+                "leverage": ("EA not running (no data)" if ea_missing else ""),
+                "currency": "",
+                "ea_missing": ea_missing,
+                "syncing": ea_missing,
+                "note": note,
+                "live": False,
+                "age_s": round(age, 2),
+                "identity_ok": False,
+                "trade_disabled": False}
     head = read_header(term["trades_path"])
     return {"login": head.get("login", ""), "server": head.get("server", ""),
+            "currency": head.get("currency", "") or "",
+            "ea_missing": False, "syncing": False, "note": "",
+            "live": True, "age_s": 0.0, "identity_ok": True,
+            "trade_disabled": head.get("account_trade_allowed", "1") == "0",
             "balance": f(head.get("balance", "")),
             "equity": f(head.get("equity", "")),
             "profit": f(head.get("profit", "")),
