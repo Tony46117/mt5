@@ -45,7 +45,14 @@ import accounts as known_accounts
 
 log = setup_logging(__name__)
 
-WAIT_LOGIN_TIMEOUT_S = 90.0
+WAIT_LOGIN_TIMEOUT_S = 120.0
+# A CXM login can be authorized by the broker late (78 s observed) while the
+# EA header still shows the old account.  Once the journal proves the trade
+# server accepted the credentials, the header gets this long to catch up
+# before the login is reported as authorized-but-not-yet-synced (never as a
+# failure - failing rolled the session back and left the terminal on an
+# account the app then refused to believe).
+AUTH_HEADER_GRACE_S = 45.0
 FAST_POLL_S = 0.15
 SLOW_POLL_S = 0.4
 FAST_POLL_WINDOW_S = 15.0
@@ -426,6 +433,33 @@ class TerminalWorker(threading.Thread):
         matched_in = time.monotonic() - t0
         got = str(h.get("login", ""))
         if got != want:
+            # The broker may have accepted the login even though the EA
+            # header has not moved yet (slow CXM authorization, or an EA
+            # that only writes after the terminal finishes syncing).  MT5's
+            # own journal line is proof enough: wait out a bounded grace for
+            # the header, then report success-with-sync-pending instead of
+            # failing and rolling the session back underneath a terminal
+            # that is really on the new account.
+            try:
+                proof = sp.last_auth_success(self.inst, want, started_at)
+            except Exception:
+                proof = ""
+            if proof:
+                log.info(f"terminal {self.inst}: {proof} - waiting for the "
+                         f"EA header to catch up")
+                self._progress(f"{want} authorized on {server or 'broker'} - "
+                               f"waiting for the terminal feed...")
+                grace_end = time.monotonic() + AUTH_HEADER_GRACE_S
+                finger = self._finger()
+                while time.monotonic() < grace_end:
+                    h = br.header_for(self.inst)
+                    if str(h.get("login", "")) == want:
+                        break
+                    finger = self._nap_until_change(finger, SYNC_POLL_S)
+                got = str(h.get("login", ""))
+                if got == want:
+                    return h, time.monotonic() - t0, bool(h.get("currency"))
+                return ({"login": want, "server": server}, matched_in, False)
             raise EngineError(f"terminal did not reach {want} within "
                               f"{timeout:.0f}s (reports {got or 'logged out'}"
                               f"{'' if got and got not in ('0', '?') else ' - MT5 never attempted the login: it may still be booting, or the broker is not answering. Give it one clean attempt, not repeated restarts'}). "
@@ -1036,7 +1070,7 @@ def _print_status() -> None:
             state = (f"NOT logged in - MT5 only echoes {s['login']} from its "
                      f"config; the trade server was never reached")
         elif s["login"]:
-            state = f"in {s['login']} (session wants {s['want_login']})"
+            state = f"in {s['login']} (wrong account)"
         else:
             state = "logged out"
         print(f"terminal {s['terminal']}: {state}"

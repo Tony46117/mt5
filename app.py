@@ -146,15 +146,16 @@ def add_security_headers(response):
 
 @app.after_request
 def gzip_json(response):
-    """Compress JSON bodies the UI polls several times a second.
+    """Compress JSON bodies the UI polls and the full HTML pages.
 
-    /api/charts is ~50 KB at 4 Hz and /api/panel ~35 KB at ~2 Hz; over a
-    phone tunnel that was the lag (the server side of either is ~20 ms).
+    /api/charts is ~50 KB at 4 Hz and /api/panel ~35 KB at ~2 Hz; the
+    pages themselves are 82-150 KB, all gzipping ~3.5x.  Over a phone
+    tunnel that was the lag (the server side of any of them is ~20 ms).
     Bodies under 2 KB are left alone - the gzip header costs more than the
     saving - and anything already encoded (the factory map) is untouched.
     """
     if (response.headers.get("Content-Encoding")
-            or response.mimetype != "application/json"
+            or response.mimetype not in ("application/json", "text/html")
             or response.is_streamed
             or response.direct_passthrough
             or request.method == "HEAD"

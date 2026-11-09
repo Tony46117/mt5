@@ -1374,8 +1374,8 @@ def launch_terminal(inst: int = 1, jitter: float | None = None,
         want = str(login_block.get("login", "")).strip()
         if written != want:
             log.error(f"terminal {inst}: boot config carries login "
-                      f"{written!r}, want {want!r} - NOT launching into the "
-                      f"wrong account")
+                      f"{written!r}, expected {want!r} - NOT launching into "
+                      f"the wrong account")
             return False
     ensure_autotrading(inst)
     scrub_terminal2_credentials()
@@ -1546,6 +1546,17 @@ def restart_in_progress(inst: int, ttl: float = RESTART_MARK_TTL_S) -> bool:
     mark_restart_end(inst)
     return False
 
+def _terminal_pat(inst: int) -> str:
+    """pgrep/pkill regex for terminal `inst`.
+
+    Both separators must match: wine sometimes reports the Windows form
+    ("C:\\Program Files\\MetaTrader 5\\terminal64.exe").  A forward-slash
+    only pattern silently missed that instance, so a wedged terminal
+    survived every stop and every relaunch was absorbed by it - the boot
+    looked "not fully launched" with one account dead.
+    """
+    return re.escape(TERMINALS[inst]["dir"].name) + r"[\\/]+terminal64\.exe"
+
 def _terminal_pids(inst: int) -> set[int]:
     """Live PIDs of terminal `inst` (fresh pgrep, never cached).
 
@@ -1554,7 +1565,7 @@ def _terminal_pids(inst: int) -> set[int]:
     happened and reporting success would leave the old login in place.
     """
     try:
-        pat = re.escape(TERMINALS[inst]["dir"].name) + r"[\\/]+terminal64\.exe"
+        pat = _terminal_pat(inst)
         r = subprocess.run(["pgrep", "-f", pat],
                            capture_output=True, text=True, timeout=5)
     except Exception:
@@ -1597,7 +1608,7 @@ def ensure_terminal(inst: int = 1) -> bool:
     return False
 
 def stop_terminal(inst: int = 1) -> bool:
-    pat = TERMINALS[inst]["dir"].name + "/terminal64.exe"
+    pat = _terminal_pat(inst)
     try:
         subprocess.run(["pkill", "-f", pat], capture_output=True, timeout=10)
     except Exception:

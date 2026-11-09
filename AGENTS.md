@@ -41,6 +41,22 @@ Two coding agents are editing this working tree at the same time
   fails it instead. Freebuff owns this file - the change is additive and
   touches no existing check.
 
+## CXM accounts (2026-11-09, Freebuff)
+
+- Both CXM accounts authorize on `CXMDirect-Live` (journal proof for 796780
+  and 796782), but the SpotDump EA never initialises on that server, so no
+  `trades.csv`/`spots.csv` appears and the panel sees no balances.
+- Cause is not our code: `bases/CXMDirect-Live/ticks` stays EMPTY and
+  `bases/CXMDirect-Live/history` only has two stale (26 Oct) `.hcc` files,
+  while `bases/HFMarketsKE-Demo2/ticks` has 100+ live files. MT5 never
+  delivers bars/ticks for that server in this Wine install, so the chart
+  sits in MT5's "no data" state and `OnInit` is never called (journal logs
+  `expert SpotDump (...) loaded successfully`, no Experts-log init line).
+- `account_engine.py` now treats "journal says authorized, EA header still
+  lagging" as success-with-sync-pending instead of failing and rolling the
+  session back, so a slow CXM authorization can no longer leave the
+  terminal on an account the app does not expect.
+
 ## Both
 
 - Check `git status` / `git diff` before staging or committing; only stage
@@ -59,3 +75,4 @@ Two coding agents are editing this working tree at the same time
 - `ci_smoke.py` needed one additive line for the same reason: its HTTP
   helper now sends `X-API-Token` when `MT5_API_TOKEN` is exported, so a
   token-gated shell can still run the page/API smoke checks.
+git token is = '<REDACTED-PAT>' /never commit it

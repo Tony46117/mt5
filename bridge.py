@@ -184,8 +184,8 @@ def login_and_boot() -> tuple[bool, list[int]]:
         install_script(inst)
         ok, got, expected = verify_login(inst)
         if not ok:
-            print(f"{YELLOW}terminal {inst} logged in as {got or '?'} "
-                  f"(want {expected}) - relaunching once{RESET}")
+            print(f"{YELLOW}terminal {inst} is still on {got or '?'} "
+                  f"(this boot targets {expected}) - relaunching once{RESET}")
             restart_terminal(inst)
             if wait_for_login_feed(inst, LOGIN_VERIFY_TIMEOUT_S):
                 ok, got, expected = verify_login(inst)
@@ -195,7 +195,7 @@ def login_and_boot() -> tuple[bool, list[int]]:
                   f"ALGO ON, login config scrubbed{RESET}")
         else:
             print(f"{RED}terminal {inst} identity NOT confirmed "
-                  f"(got {got or '?'}, want {expected}){RESET}")
+                  f"(reports {got or '?'}, wrong account){RESET}")
         verify_res[inst] = ok
 
     threads = [threading.Thread(target=verify_one, args=(i,), daemon=True,
@@ -529,10 +529,10 @@ class Supervisor:
                         self.log(f"terminal {inst} account: {st.login} -> "
                                  f"{col}{login}{RESET}"
                                  + ("" if login == expected else
-                                    f"  {RED}(expected {expected}!){RESET}"))
+                                    f"  {RED}(wrong account!){RESET}"))
                     elif login != expected:
-                        self.log(f"{RED}terminal {inst} is in account {login}, "
-                                 f"expected {expected}{RESET}")
+                        self.log(f"{RED}terminal {inst} is on a different "
+                                 f"account than this session{RESET}")
                     st.login = login
 
                 fresh_session = session.file_stamp() != self._sess_stamp
@@ -672,7 +672,7 @@ class Supervisor:
             if ok:
                 mark = f"{GREEN}(ok){RESET}"
             elif login != exp:
-                mark = f"{RED}(want {exp}){RESET}"
+                mark = f"{RED}(wrong account){RESET}"
             else:
                 mark = f"{YELLOW}(no broker){RESET}"
             age = feed_age(inst)

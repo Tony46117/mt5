@@ -1677,7 +1677,9 @@ function mobileSync(n,canTrade){
  for(const id of ['mtbSellBtn','mtbBuyBtn']){
   const b=$id(id);if(b){b.classList.toggle('off',!canTrade);b.disabled=!canTrade}}}
 function setMobileAcc(n,keepScroll){
- MACC=(+n===2)?2:1;
+ const pick=(+n===2)?2:1;
+ if(pick===MACC&&!keepScroll)return;   /* already shown: nothing to repaint */
+ MACC=pick;
  document.body.classList.toggle('macc1',MACC===1);
  document.body.classList.toggle('macc2',MACC===2);
  for(const i of [1,2]){
@@ -1685,7 +1687,11 @@ function setMobileAcc(n,keepScroll){
   if(b){b.classList.toggle('on',i===MACC);
    b.setAttribute('aria-selected',i===MACC?'true':'false')}}
  if(!keepScroll)window.scrollTo(0,0);
- mobileSync(MACC)}
+ mobileSync(MACC);
+ /* the revealed card is painted by the next poll (see updAcc), so paint it
+    here from the data already in hand - the switch shows live numbers in the
+    same frame instead of sitting on the previous account's values */
+ if(P)updAcc(String(MACC))}
 function mobileTrade(side){doTrade(MACC,side)}
 /* the on-screen keyboard must not squeeze the dock over the lot/symbol
    fields being edited */
@@ -2416,6 +2422,16 @@ function allPosTable(){
 function closePosRow(i){const r=ALLPOS[i];if(r)closePos(+r[0],r[1].ticket)}
 function updAcc(n){const a=(P.accounts||{})[n]||{};
  if(!$id('live'+n))return;                     // panel not built yet
+ /* the account switch bar stays on screen even while its card is hidden,
+    so its balance must be kept fresh before the phone-only guard below */
+ const mbal=$id('maccBal'+n);if(mbal)mbal.textContent=fmt(a.balance);
+ /* Below 900 px one card is on screen and the other is display:none.  It
+    used to be repainted on every 600 ms poll anyway, so half of each poll's
+    DOM writes (numbers, chips, tables) landed in a subtree nobody can see;
+    the pending restyle was flushed by the tap that switched accounts, which
+    made the switch feel a frame or two late.  Paint the visible card only -
+    setMobileAcc() paints the one it reveals. */
+ if(window.innerWidth<=900&&+n!==MACC)return;
  /* login 0 = MT5's logged-out marker: show LOGOUT, never fake LIVE + 0.00 */
  const loggedOut=(String(a.login||'')===''||String(a.login||'')==='0');
  const syncing=!!a.syncing;
@@ -2456,7 +2472,6 @@ function updAcc(n){const a=(P.accounts||{})[n]||{};
    const spx=$id('sellpx'+n),apx=$id('buypx'+n);
    if(spx)spx.textContent=(row&&row[0])?String(row[0]):'-';
    if(apx)apx.textContent=(row&&row[1])?String(row[1]):'-';
-   const mbal=$id('maccBal'+n);if(mbal)mbal.textContent=fmt(a.balance);
    mobileSync(n,canTrade);
    posTable(n);pendTable(n);stexLive(n)}
 function renderSchedCount(n){const rows=(SCH||[]).filter(s=>String(s.account)===String(n));
@@ -2982,7 +2997,9 @@ ENGINE_JS = """
 /* ---------------- account integration engine ---------------- */
 let ENG=null,ENGOPS=null;
 function engState(s){
- if(s.running)return '<span style="color:var(--yellow,#eab308)">● '+esc(s.running.op)+'…</span>';
+ if(s.running){const tgt=(s.running.args||{}).login||'';
+  return '<span style="color:var(--yellow,#eab308)">● '+esc(s.running.op)+
+   (tgt?' '+esc(tgt):'')+'…</span>'}
  if(s.verified)return '<span style="color:#22c55e">● synced</span>';
  if(s.phantom)return '<span style="color:#ef4444">● NOT LOGGED IN</span>';
  if(s.login)return '<span style="color:var(--yellow,#eab308)">● adopted '+esc(s.login)+'</span>';
@@ -3040,7 +3057,8 @@ async function engPoll(){
  finally{
   clearTimeout(ENG_TIMER);
   const busy=((ENG&&ENG.ops)||[]).length>0;
-  ENG_TIMER=setTimeout(engPoll,busy?600:2000)}}
+  /* tighter while an op runs: the switch should feel like it is moving */
+  ENG_TIMER=setTimeout(engPoll,busy?350:2000)}}
 function engRefresh(){engPoll();toast('engine status refreshed',true)}
 async function engAct(path,body){
  try{const j=await post(path,body);
@@ -3119,6 +3137,7 @@ async function engSubmitLogin(){
  if(!server){fb.textContent='server is required (e.g. HFM-Real or MetaQuotes-Demo)';
   fb.className='feedback err';return}
  fb.textContent='logging in...';fb.className='feedback';
+ toast('switching terminal '+ENGFORM_T+' to '+login+'…',true);
  const j=await engAct('/api/engine/login',{terminal:ENGFORM_T,login:login,
   password:password,server:server});
  if(j){fb.textContent='';fb.className='feedback ok';engCloseForm()}}
@@ -3147,6 +3166,7 @@ async function engPollSaved(){
  try{const j=await api('/api/engine/accounts',{poll:1});
   ENGSAVED=j.accounts||[];engSavedRender()}catch(e){}}
 async function engSavedLogin(login,t){
+ toast('switching terminal '+t+' to '+login+'…',true);
  await engAct('/api/engine/login',{terminal:t,login:login,
   password:'',server:''})}
 async function engSavedDel(login){
@@ -3263,41 +3283,53 @@ ACCOUNTS_TMPL = """<!doctype html>
             saving never touches a terminal - it just stores the info so the
             account can be logged in later with one click (T1 / T2).</div>
         </div>
-        <div id="engForm" style="display:none;margin-top:12px;
-          padding-top:10px">
+        <style>
+          /* compact switch sheet: it used to be a full-width form that
+             pushed the saved list down for a two-field switch */
+          #engForm,#engApForm{max-width:360px;background:var(--panel2);
+            border:1px solid var(--panel3);border-radius:10px;
+            padding:8px 10px 10px;margin-top:10px}
+          #engForm .sect,#engApForm .sect{padding:0 0 4px}
+          #engForm .frow,#engApForm .frow{grid-template-columns:1fr 1fr;gap:6px}
+          #engForm .fgroup,#engApForm .fgroup{grid-column:auto}
+          #engForm .fgroup.full,#engApForm .fgroup.full{grid-column:1 / -1}
+          #engForm input,#engForm select,#engApForm input{
+            padding:5px 7px;font-size:12px;height:auto}
+          #engForm .btn,#engApForm .btn{padding:6px 10px;font-size:11px}
+          #engForm .feedback,#engApForm .feedback{margin-top:4px;
+            min-height:14px;font-size:11px}
+        </style>
+        <div id="engForm" style="display:none">
           <div class="sect"><h4>Log in - Terminal <span id="engFormT">1</span></h4>
             <div class="right"><button class="btn mini" onclick="engCloseForm()">CANCEL</button></div></div>
-          <div class="frow" style="margin-top:8px">
-            <div class="fgroup" style="grid-column:span 2"><label>Saved account</label>
+          <div class="frow" style="margin-top:2px">
+            <div class="fgroup full"><label>Saved account</label>
               <select id="engKnownIn" onchange="engPickKnown()"><option value="">- pick a saved account -</option></select></div>
-            <div class="fgroup" style="grid-column:span 2"><label>Account number</label>
-              <input id="engLoginIn" type="text" inputmode="numeric" autocomplete="off" placeholder="e.g. 51234567"></div>
-            <div class="fgroup" style="grid-column:span 2"><label>Server</label>
-              <input id="engServerIn" type="text" autocomplete="off" placeholder="HFM-Real / MetaQuotes-Demo"></div>
-            <div class="fgroup" style="grid-column:span 4"><label>Password</label>
-              <input id="engPassIn" type="password" autocomplete="current-password" placeholder="leave blank to use a saved password"></div>
+            <div class="fgroup"><label>Account</label>
+              <input id="engLoginIn" type="text" inputmode="numeric" autocomplete="off" placeholder="51234567"></div>
+            <div class="fgroup"><label>Server</label>
+              <input id="engServerIn" type="text" autocomplete="off" placeholder="HFM-Real"></div>
+            <div class="fgroup full"><label>Password</label>
+              <input id="engPassIn" type="password" autocomplete="current-password" placeholder="blank = saved password"></div>
           </div>
           <div class="feedback" id="engFeedback"></div>
           <div class="frow" style="margin-top:6px">
-            <button class="btn blue" style="grid-column:span 2" onclick="engSubmitLogin()">LOG IN</button>
+            <button class="btn blue" style="grid-column:1 / -1" onclick="engSubmitLogin()">LOG IN</button>
           </div>
         </div>
-        <div id="engApForm" style="display:none;margin-top:12px;
-          padding-top:10px">
+        <div id="engApForm" style="display:none">
           <div class="sect"><h4>Access point for <span id="engApServer">-</span></h4>
             <div class="right"><button class="btn mini" onclick="engApClose()">CANCEL</button></div></div>
-          <div class="frow" style="margin-top:8px">
-            <div class="fgroup" style="grid-column:span 4"><label>host:port</label>
-              <input id="engApAddrIn" type="text" autocomplete="off" placeholder="e.g. mt5.cxmdirect.com:443"></div>
+          <div class="frow" style="margin-top:2px">
+            <div class="fgroup full"><label>host:port</label>
+              <input id="engApAddrIn" type="text" autocomplete="off" placeholder="mt5.cxmdirect.com:443"></div>
           </div>
           <div class="feedback" id="engApFeedback"></div>
           <div class="frow" style="margin-top:6px">
-            <button class="btn blue" style="grid-column:span 2" onclick="engApSubmit()">SAVE</button>
+            <button class="btn blue" style="grid-column:1 / -1" onclick="engApSubmit()">SAVE</button>
           </div>
-          <div class="body mut" style="font-size:11px;padding-top:6px">
-            MT5 only dials a trade server it already lists, so a server it has
-            never seen needs its host:port once - after that the terminal
-            learns it and plain name logins keep working.</div>
+          <div class="body mut" style="font-size:10px;padding-top:4px">
+            MT5 only dials a server it already lists - host:port teaches it once.</div>
         </div>
         <div class="body mut" style="font-size:11px;padding-top:8px">
           any account (live or demo) into either terminal - TIP: already

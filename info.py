@@ -306,7 +306,7 @@ def render_account(inst: int, head: dict, spots: dict, expected: str) -> str:
     pf_c = GREEN if f(profit) > 0 else (RED if f(profit) < 0 else "")
     id_ok = (login == expected)
     id_s = (f"{GREEN}OK{RESET}" if id_ok else
-            f"{RED}WRONG (want {expected}){RESET}" if login != "-" else
+            f"{RED}WRONG ACCOUNT{RESET}" if login != "-" else
             f"{RED}no data{RESET}")
 
     out = [f"{BOLD}TERMINAL {inst}  -  ACCOUNT {login}{RESET}  {link}  "
