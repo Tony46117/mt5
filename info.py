@@ -259,7 +259,7 @@ def snapshot() -> dict:
                      if ea_missing else ""),
             "leverage": (f"1:{lev_raw}" if lev_raw and lev_raw != "0" else
                          ("EA not running (no data)" if ea_missing else
-                          "not reported (ECN/raw)")),
+                          "not reported by broker")),
             "trade_mode": tmode,
             "margin_mode": mmode,
             "balance": round(bal, 2),
@@ -359,7 +359,7 @@ def render_account(inst: int, head: dict, spots: dict, expected: str) -> str:
     elif syncing:
         out.append(acc_line("Leverage", f"{YELLOW}syncing...{RESET}"))
     elif lev == "0" or not lev:
-        out.append(acc_line("Leverage", f"{YELLOW}not reported (ECN/raw account){RESET}"))
+        out.append(acc_line("Leverage", f"{YELLOW}not reported by broker{RESET}"))
     else:
         out.append(acc_line("Leverage", f"1:{lev}"))
     out.append("")
