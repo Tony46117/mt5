@@ -501,6 +501,10 @@ def _public(plan: dict) -> dict:
         "event": plan["event"],
         "open_ms": plan["open_ms"],
         "close_ms": plan["close_ms"],
+        # How far the entry and the exit actually landed from the times the
+        # operator set: 0 means on the millisecond, negative means early.
+        "open_late_ms": plan.get("open_late_ms"),
+        "close_late_ms": plan.get("close_late_ms"),
         "status": plan.get("status", "scheduled"),
         "detail": plan.get("detail", ""),
         "created_ms": plan.get("created_ms"),
@@ -611,6 +615,12 @@ def _arm(pid: str) -> None:
         _cancels[pid] = cancel
         _threads[pid] = thread
     thread.start()
+    # The closer is armed NOW, in its own thread, not after the entry returns:
+    # a full-margin wave can be slow (five orders, lost acks, a broker that
+    # fills late) and that must never move the exit past the close time the
+    # operator set.
+    threading.Thread(target=_closer, args=(pid, cancel), daemon=True,
+                     name=f"news-closer-{pid}").start()
 
 
 def _run(pid: str, cancel: threading.Event) -> None:
@@ -619,7 +629,7 @@ def _run(pid: str, cancel: threading.Event) -> None:
     if not plan:
         return
     event_ts = plan["event_ms"] / 1000.0
-    lead, lag = _window(plan)
+    lead, _lag = _window(plan)
     open_at = event_ts - lead
     try:
         if plan.get("fired_ms") or plan.get("fire_started_ms"):
@@ -644,23 +654,21 @@ def _run(pid: str, cancel: threading.Event) -> None:
             _update(pid, status="arming", armed_ms=_now_ms(),
                     fire_started_ms=_now_ms())
             out = _fire(pid)
-        _update(pid, status="armed", detail=out["detail"],
-                exec_ms=out["ms"], tickets=out["tickets"],
-                opened=out.get("opened"), rejected=out.get("rejected"),
-                exec_lot=out.get("lot", plan.get("exec_lot")),
-                exec_positions=out.get("requested",
-                                       plan.get("exec_positions")),
-                margin_source=out.get("margin_source",
-                                      plan.get("margin_source")),
-                fired_ms=_now_ms())
-        _sleep_until(event_ts + lag, cancel)
-        if cancel.is_set():
-            return
-        _update(pid, status="closing", clip_ms=_now_ms())
-        close_ms, detail = _close(plan["account"])
-        ok = "closed" if not str(detail).lower().startswith("failed") else "close-failed"
-        _update(pid, status=ok, detail=f"{out['detail']} | closer: {detail}",
-                closed_ms=_now_ms(), close_taken_ms=close_ms)
+        # The closer thread owns the exit; this thread only records the entry
+        # and must not overwrite a status the closer already moved on.
+        with _plans_lock:
+            cur = str((_plans.get(pid) or {}).get("status", ""))
+        fields = dict(
+            detail=out["detail"], exec_ms=out["ms"], tickets=out["tickets"],
+            opened=out.get("opened"), rejected=out.get("rejected"),
+            exec_lot=out.get("lot", plan.get("exec_lot")),
+            exec_positions=out.get("requested", plan.get("exec_positions")),
+            margin_source=out.get("margin_source", plan.get("margin_source")),
+            fired_ms=_now_ms(),
+            open_late_ms=_now_ms() - int(round(open_at * 1000)))
+        if cur not in ("closing", "closed", "close-failed"):
+            fields["status"] = "armed"
+        _update(pid, **fields)
     except Exception as exc:                 # a plan must never kill the app
         log.exception(f"news plan {pid} failed: {exc}")
         _update(pid, status="failed", detail=str(exc))
@@ -734,42 +742,119 @@ def _fire(pid: str) -> dict:
     return out
 
 
-def _wait_flat(account: int, timeout: float = 1.2) -> bool:
+def _wait_flat(account: int, pair: str | None = None,
+               timeout: float = 1.2) -> bool:
     """True once the terminal's position book reads zero."""
     from executor import _open_count
 
     deadline = time.monotonic() + max(0.2, float(timeout))
     while time.monotonic() < deadline:
-        if _open_count(int(account), None) == 0:
+        if _open_count(int(account), pair) == 0:
             return True
         time.sleep(0.05)
-    return _open_count(int(account), None) == 0
+    return _open_count(int(account), pair) == 0
 
 
-def _close(account: int) -> tuple[float, str]:
-    """Close ALL positions on `account`, verify, and retry until flat."""
+def _plan_symbol_positions(plan: dict) -> int | None:
+    """Open positions of this plan's own symbol, or None when unreadable."""
+    try:
+        import monitor
+        from spot import resolve_symbol
+        account = int(plan["account"])
+        broker = resolve_symbol(str(plan.get("symbol", "")), account)
+        names = {str(plan.get("symbol", "")).upper(), str(broker).upper()}
+        rows = monitor.read_positions(account)
+        return sum(1 for r in rows
+                   if str(r.get("symbol", "")).upper() in names)
+    except Exception:
+        return None
+
+
+def _closer(pid: str, cancel: threading.Event) -> None:
+    """Flatten this plan at exactly its close time, whatever the entry did.
+
+    Runs in the thread `_arm` starts next to the entry thread, so the exit is
+    anchored on `event_ms + close_lag_s` and not on "whenever the entry came
+    back".  Nothing is closed when the entry never fired (a cancelled or
+    refused plan must not flatten another module's book).
+    """
+    with _plans_lock:
+        plan = dict(_plans.get(pid) or {})
+    if not plan:
+        return
+    event_ts = plan["event_ms"] / 1000.0
+    _lead, lag = _window(plan)
+    close_at = event_ts + lag
+    try:
+        _sleep_until(close_at, cancel)
+        if cancel.is_set():
+            return
+        with _plans_lock:
+            row = dict(_plans.get(pid) or {})
+        if not (row.get("fired_ms") or row.get("fire_started_ms")):
+            if not (_plan_symbol_positions(plan) or 0):
+                _update(pid, status="expired",
+                        detail="close skipped - the entry never fired")
+                return
+        _update(pid, status="closing", clip_ms=_now_ms(),
+                close_late_ms=_now_ms() - int(round(close_at * 1000)))
+        close_ms, detail = _close(plan)
+        ok = ("closed" if not str(detail).lower().startswith("failed")
+              else "close-failed")
+        entry_txt = str(row.get("detail") or "")
+        _update(pid, status=ok,
+                detail=(f"{entry_txt} | closer: {detail}" if entry_txt
+                        else f"closer: {detail}"),
+                closed_ms=_now_ms(), close_taken_ms=close_ms,
+                close_late_ms=_now_ms() - int(round(close_at * 1000)))
+    except Exception as exc:              # a closer must never kill the app
+        log.exception(f"news plan {pid} closer failed: {exc}")
+        _update(pid, status="close-failed", detail=f"closer error: {exc}")
+
+
+def _close(plan: dict) -> tuple[float, str]:
+    """Close this plan's positions, verify flat, retry, then escalate.
+
+    Scoped to the plan's own broker symbol, so a news plan never flattens a
+    bracket that belongs to another module; if anything is still standing
+    when the retry window ends, the whole account is closed as the last
+    resort rather than leaving a full-margin basket open overnight.
+    """
     import close as closer
+    from spot import resolve_symbol
 
+    account = int(plan["account"])
+    try:
+        pair = resolve_symbol(str(plan.get("symbol", "")), account)
+    except Exception:
+        pair = str(plan.get("symbol", ""))
     t0 = time.perf_counter()
     deadline = time.monotonic() + CLOSE_RETRY_S
     attempts = 0
     last = "no attempt"
+    escalated = False
     while True:
         attempts += 1
         try:
-            res = closer.close_all_fast(None, accounts=[account], timeout=3.0)
+            res = closer.close_all_fast(None if escalated else pair,
+                                        accounts=[account], timeout=3.0)
             row = res["accounts"].get(account) or {"ok": False,
                                                    "detail": "no result"}
             mark = "ok" if row.get("ok") else "failed"
             last = f"{mark}: {row.get('detail')}"
         except Exception as exc:
             last = f"exception: {exc}"
-        if _wait_flat(account, 1.2):
+        if _wait_flat(account, None if escalated else pair, 1.2):
             elapsed = (time.perf_counter() - t0) * 1000.0
             attempts_txt = ("" if attempts == 1
                             else f" - verified flat after {attempts} attempts")
-            return elapsed, f"ok: {last}{attempts_txt}"
+            extra = " (escalated to the whole account)" if escalated else ""
+            return elapsed, f"ok: {last}{attempts_txt}{extra}"
         if time.monotonic() >= deadline:
+            if not escalated:
+                escalated = True
+                deadline = time.monotonic() + CLOSE_RETRY_S
+                continue
             elapsed = (time.perf_counter() - t0) * 1000.0
             return (elapsed,
                     f"failed: {last} - positions still open after "

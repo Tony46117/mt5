@@ -834,7 +834,9 @@ def _drain_wave(account: int, symbol: str, side: str, lots: list[float],
         left = deadline - time.monotonic()
         if left <= 0.05:
             return out
-        to = max(0.5, min(to, left))
+        # Clamp to the remaining news window instead of a 0.5 s floor: the
+        # floor could push an extra wave past the closer's deadline.
+        to = max(0.15, min(to, left))
     before = _book_count(int(account), symbol)
     results, ms = _wave_lots(account, symbol, side, lots, to)
     opened = 0
