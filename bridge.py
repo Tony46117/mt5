@@ -176,7 +176,24 @@ def login_and_boot() -> tuple[bool, list[int]]:
     verify_res: dict[int, bool] = {}
 
     def verify_one(inst: int) -> None:
+        expected = str(accs.get(inst, {}).get("login", "")).strip()
         if not wait_for_login_feed(inst, LOGIN_VERIFY_TIMEOUT_S):
+            # No EA feed.  The journal can still prove MT5 logged in: some
+            # servers (CXMDirect-Live) authorize and sync while delivering no
+            # bars/ticks, so the chart never starts the EA.  That is not a
+            # login failure and no reboot can fix it, so never relaunch for it.
+            try:
+                from spot import last_auth_success
+                proof = bool(expected) and bool(
+                    last_auth_success(inst, expected, time.time() - 600.0))
+            except Exception:
+                proof = False
+            if proof:
+                scrub_start_cfg(inst)
+                print(f"{YELLOW}terminal {inst} authorized as {expected} but "
+                      f"the broker sends no bars/ticks - EA feed missing{RESET}")
+                verify_res[inst] = True
+                return
             print(f"{RED}terminal {inst} produced no live feed within "
                   f"{LOGIN_VERIFY_TIMEOUT_S:.0f}s{RESET}")
             verify_res[inst] = False
@@ -306,6 +323,24 @@ class Supervisor:
         self.events = self.events[:MAX_EVENTS]
         clean = text.replace(GREEN, "").replace(RED, "").replace(YELLOW, "").replace(DIM, "").replace(RESET, "").replace(BOLD, "")
         log.info(clean)
+
+    def _ea_feed_impossible(self, inst: int, expected: str) -> bool:
+        """MT5 is genuinely on `expected` but delivers no bars/ticks for it.
+
+        CXMDirect-Live authorizes (journal proof) while the terminal's own
+        ticks/history stores stay empty, so the chart never leaves MT5's
+        no-data state, the EA is never initialised and no feed appears.
+        Rebooting cannot fix a broker-side data hole - it only drops ALGO for
+        40-90 s per attempt - so stand the feed-heal down while the journal
+        keeps proving the login.
+        """
+        if not expected:
+            return False
+        try:
+            from spot import last_auth_success
+            return bool(last_auth_success(inst, expected, time.time() - 900.0))
+        except Exception:
+            return False
 
     def _server_reachable(self, inst: int, acc: dict) -> bool:
         """Can MT5 dial this account's trade server AT ALL?
@@ -450,7 +485,7 @@ class Supervisor:
                 in_grace = time.monotonic() - st.last_start < GRACE_S
                 heal_gap = min(COOLDOWN_S * (2 ** min(st.heal_fails, 4)), 900.0)
                 cooled = time.monotonic() - st.last_heal > heal_gap
-                if not in_grace and cooled:
+                if not in_grace and cooled and not self._ea_feed_impossible(inst, expected):
                     self.log(f"{YELLOW}healing terminal {inst} "
                              f"(restart to re-attach EA){RESET}")
                     st.last_heal = time.monotonic()

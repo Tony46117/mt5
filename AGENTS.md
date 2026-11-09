@@ -55,7 +55,15 @@ Two coding agents are editing this working tree at the same time
 - `account_engine.py` now treats "journal says authorized, EA header still
   lagging" as success-with-sync-pending instead of failing and rolling the
   session back, so a slow CXM authorization can no longer leave the
-  terminal on an account the app does not expect.
+  terminal on an account the app does not expect. Its status slots also fall
+  back to the journal when no EA header exists, so an EA-less terminal reads
+  `login=<account> verified syncing no_ea` instead of looking logged out.
+- `bridge.py`: the boot verify and the feed-heal both accept that journal
+  proof, so a terminal on a no-data server is never rebooted in a loop (it
+  only costs ALGO OFF for 40-90 s per attempt).
+- Both terminals currently run the CXM accounts: T1 796780, T2 796782
+  (session.json). HFM 57525387/57525389 are only in `known_accounts.json` -
+  switch back with the account panel once a demo slot is needed.
 
 ## Both
 

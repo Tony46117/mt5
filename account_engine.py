@@ -897,6 +897,25 @@ class AccountEngine:
             verified = bool(echoed and (synced_acct or recent_auth))
             syncing = bool(verified and not synced_acct)
             phantom = bool(echoed and not verified)
+            # EA-less authorization: some servers (CXMDirect-Live) let MT5
+            # authorize and sync while the chart never receives bars, so the
+            # EA is loaded but never initialised and writes no header.  The
+            # journal proof is still solid evidence of which account the
+            # terminal is on, so report that account instead of an empty
+            # "logged out" slot - the missing feed is a separate problem.
+            no_ea = False
+            if want and not got:
+                try:
+                    from spot import last_auth_success as _auth_proof
+                    if _auth_proof(inst, want, time.time() - 1800.0):
+                        got = want
+                        echoed = True
+                        verified = True
+                        syncing = True
+                        phantom = False
+                        no_ea = True
+                except Exception:
+                    no_ea = False
             # Stalled sync: matched login but the broker hasn't delivered
             # account details for 10+ minutes (unreachable server rather
             # than a slow sync).  Tracked in shared kv so every process
@@ -944,7 +963,7 @@ class AccountEngine:
                 "want_login": want,
                 "want_server": stored.get("server", ""),
                 "login": got,
-                "server": h.get("server", "") if h else "",
+                "server": (h.get("server", "") if h else "") or (checked_srv if no_ea else ""),
                 "broker": h.get("broker", "") if h else "",
                 "mode": mode,                      # demo / contest / live
                 "currency": h.get("currency", "") if h else "",
@@ -955,6 +974,7 @@ class AccountEngine:
                 "syncing": syncing,
                 "phantom": phantom,
                 "stalled": stalled,
+                "no_ea": no_ea,
                 "sync_age_s": sync_age_s,
                 "server_known": srv_known,
                 "access_point": want_ap,
