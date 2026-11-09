@@ -246,7 +246,10 @@ def header_for(inst: int) -> dict:
         term = pick_terminal(login)
         if term:
             return read_header(term["trades_path"])
-    if inst == 1:
+    if inst == 1 and not login:
+        # Only fall back to "whatever a terminal is showing" when the session
+        # has no expected account.  With an expected login, a foreign or stale
+        # header must never be read as this terminal's identity.
         if own:
             return own
         terms = _cached_scan()
@@ -648,6 +651,12 @@ class Supervisor:
                             st.ever_session = False
                             self._fast_frame = True
                     elif (expected not in ("", "?")
+                          # Only trust a header the EA is writing RIGHT NOW.
+                          # A stale trades.csv left in the tree still carries
+                          # the previous account, and reacting to it restarts
+                          # a healthy terminal forever (seen on the CXM slots,
+                          # which never get a feed at all).
+                          and b == "live"
                           and known_accounts.has_credentials(expected)
                           and time.monotonic() - self._sess_changed_at > ADOPT_QUIET_S
                           and time.monotonic() - st.last_start > GRACE_S
