@@ -2947,6 +2947,18 @@ async function newsLoadPlans(){
     if(sig!==NW.plansSig){NW.plansSig=sig;NW.plans=rows;newsPaintPlans()}
   }catch(e){}
 }
+/* "open 12:59:55 · close 13:00:21 UTC" from the exact times the scheduler
+   will use (open_ms / close_ms), so the operator can check a plan against
+   the offsets they set instead of trusting the T-5s chips. */
+function newsPlanClock(p){
+  const ev=Number(p.event_ms||0);if(!ev)return '';
+  const lead=Number(p.open_lead_s!=null?p.open_lead_s:5);
+  const lag=Number(p.close_lag_s!=null?p.close_lag_s:21);
+  const openMs=Number(p.open_ms!=null?p.open_ms:ev-lead*1000);
+  const closeMs=Number(p.close_ms!=null?p.close_ms:ev+lag*1000);
+  const hm=function(ms){const d=new Date(ms);return String(d.getUTCHours()).padStart(2,'0')+
+    ':'+String(d.getUTCMinutes()).padStart(2,'0')+':'+String(d.getUTCSeconds()).padStart(2,'0')};
+  return 'open '+hm(openMs)+' \u00b7 close '+hm(closeMs)+' UTC'}
 function newsPaintPlans(){
   const box=$id('newsPlans');if(!box)return;
   const rows=(NW.plans||[]).filter(function(p){
@@ -2974,6 +2986,7 @@ function newsPaintPlans(){
       '<span class="mut">'+esc(t.toLocaleTimeString('en-GB'))+'</span>'+
       '<span class="chip">T-'+Number(p.open_lead_s!=null?p.open_lead_s:5)+
       's → T+'+Number(p.close_lag_s!=null?p.close_lag_s:21)+'s</span>'+
+      '<span class="mono" style="font-size:10px">'+esc(newsPlanClock(p))+'</span>'+
       '<span class="mut" style="flex:1;min-width:110px;overflow:hidden;'+
       'text-overflow:ellipsis;white-space:nowrap">'+esc(ev.title||'')+'</span>'+
       (canCancel?'<button class="xbtn" data-plan="'+esc(p.id)+'">CANCEL</button>':'')+
@@ -3487,6 +3500,21 @@ function primeNewsEstimates(list){
      .then(function(){delete NEWS_EST_Q[k];renderSched()})
   }
 }
+/* UTC clock parts of a news plan's entry and mandatory exit: open_ms is the
+   release time minus open_lead_s, close_ms is plus close_lag_s.  These were
+   left blank in the table rows, so every armed news / full-margin plan
+   printed "-" under open at / close at. */
+function newsOpenClose(p){
+  const ev=Number(p.event_ms||0),blank={exec_h:'',exec_m:'',exec_s:'',
+    close_h:'',close_m:'',close_s:''};
+  if(!ev)return blank;
+  const lead=Number(p.open_lead_s!=null?p.open_lead_s:5);
+  const lag=Number(p.close_lag_s!=null?p.close_lag_s:21);
+  const o=new Date(Number(p.open_ms!=null?p.open_ms:ev-lead*1000));
+  const c=new Date(Number(p.close_ms!=null?p.close_ms:ev+lag*1000));
+  if(isNaN(o.getTime())||isNaN(c.getTime()))return blank;
+  return {exec_h:o.getUTCHours(),exec_m:o.getUTCMinutes(),exec_s:o.getUTCSeconds(),
+          close_h:c.getUTCHours(),close_m:c.getUTCMinutes(),close_s:c.getUTCSeconds()}}
 function renderSched(){
   const cnt={ALL:(S||[]).length,ACTIVE:(S||[]).filter(s=>s.active).length,
    OFF:(S||[]).filter(s=>!s.active).length};
@@ -3517,8 +3545,7 @@ function renderSched(){
     auto: full,
     lot: full?(p.exec_lot!=null?p.exec_lot:(est?est.lot:null)):p.lot,
     n_positions: full?autoN:(p.positions!=null?p.positions:p.orders),
-    exec_h: '', exec_m: '', exec_s: '',
-    close_h: '', close_m: '', close_s: '',
+    ...newsOpenClose(p),
     next_fire: p.event_ms?new Date(Number(p.event_ms)).toISOString():'',
     active: ['scheduled','arming','armed','closing'].indexOf(
       String(p.status||'scheduled'))>=0,
@@ -3543,8 +3570,8 @@ function renderSched(){
     '<td><span class="side '+esc(s.side)+'">'+esc(s.side)+'</span></td>'+
     '<td class="num"'+(s.auto?' title="full margin - auto-sized at T-5 s from live free margin"':'')+'>'+
      (s.auto&&s.lot==null?'AUTO':fmt(s.lot,2))+'</td><td class="num">'+s.n_positions+'</td>'+
-    '<td class="mono">'+(s.exec_h?hhmmss(s.exec_h,s.exec_m,s.exec_s):'-')+'</td>'+
-    '<td class="mono">'+(s.close_h?hhmmss(s.close_h,s.close_m,s.close_s):'-')+'</td>'+
+    '<td class="mono">'+(s.exec_h!==''&&s.exec_h!=null?hhmmss(s.exec_h,s.exec_m,s.exec_s):'-')+'</td>'+
+    '<td class="mono">'+(s.close_h!==''&&s.close_h!=null?hhmmss(s.close_h,s.close_m,s.close_s):'-')+'</td>'+
     '<td class="mut" style="font-size:11px" data-fire="'+esc(String(s.next_fire||''))+'">'+(s.active?
      '<span class="cd up"></span> \u00b7 ':'')+
     esc(localFire(s.next_fire))+'</td>'+
