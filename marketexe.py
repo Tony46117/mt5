@@ -235,6 +235,51 @@ def _broker_margin_rate(account: int, broker_symbol: str, side: str,
         return None
 
 
+# Sizing inputs (symbol economics + account funds) read a few seconds before
+# the entry, so the fire itself is arithmetic and one write instead of a
+# catalogue parse plus a broker round trip.  Deliberately short-lived: the
+# fire may size from these numbers, but never from an old balance.
+_PREWARM_TTL = 20.0
+_prewarm: dict[int, tuple[float, dict, dict]] = {}
+
+
+def prewarm_sizing(account: int, symbol: str, side: str = "BUY") -> bool:
+    """Read everything full-margin sizing needs, a few seconds early.
+
+    Called WARM_LEAD_S before an entry: at the fire the same numbers are a
+    cache hit, so the OPEN batch leaves on time instead of after a catalogue
+    parse and an OrderCalcMargin round trip.  Measured live on a 5-position
+    full-margin basket, doing that work at the deadline put the entry 1.4 s
+    past the time the operator set.
+    """
+    try:
+        account = int(account)
+        meta = symbol_meta(account, symbol)
+        funds = account_funds(account)
+        if not meta or not funds.get("known"):
+            return False
+        _prewarm[account] = (time.monotonic(), meta, funds)
+        _broker_margin_rate(account,
+                            str(meta.get("broker_symbol") or symbol),
+                            str(side).upper(), meta)
+        return True
+    except Exception as exc:
+        log.debug(f"marketexe: prewarm failed: {exc}")
+        return False
+
+
+def _prewarmed(account: int, symbol: str) -> tuple[dict, dict] | None:
+    hit = _prewarm.get(int(account))
+    if not hit:
+        return None
+    ts, meta, funds = hit
+    if time.monotonic() - ts > _PREWARM_TTL:
+        return None
+    if str(meta.get("symbol", "")).upper() != str(symbol).upper():
+        return None
+    return dict(meta), dict(funds)
+
+
 def _margin_per_lot_detail(account: int, symbol: str, side: str,
                            meta: dict, funds: dict) -> tuple[float, str, str]:
     price = _f(meta.get("ask" if str(side).upper() == "BUY" else "bid"))
@@ -420,6 +465,10 @@ def full_margin_sizing(account: int, symbol: str, side: str,
     This is the single sizing decision used by both the panel preview and
     execution.
     """
+    if funds is None or meta is None:
+        warm = _prewarmed(account, symbol)
+        if warm:
+            meta, funds = warm
     funds = account_funds(account) if funds is None else funds
     meta = symbol_meta(account, symbol) if meta is None else meta
     side = str(side).upper()
@@ -936,6 +985,7 @@ def place_full_margin(account: int, symbol: str, side: str, lot: float,
     results: list[tuple[bool, str]] = []
     elapsed = 0.0
     before = None
+    sent_ms = None
     if not reason:
         wave_timeout = timeout
         if deadline is not None:
@@ -946,6 +996,9 @@ def place_full_margin(account: int, symbol: str, side: str, lot: float,
                 wave_timeout = max(0.5, min(float(timeout), left))
         if not reason:
             before = _book_count(int(account), symbol)
+            # Epoch time the batch is actually written: the entry's real
+            # distance from the planned open, before fill latency.
+            sent_ms = int(time.time() * 1000)
             results, elapsed = _wave_lots(account, symbol, side, lots,
                                           wave_timeout)
     top = {"requested": len(topup_lots), "opened": 0, "rejected": 0,
@@ -1033,6 +1086,7 @@ def place_full_margin(account: int, symbol: str, side: str, lot: float,
             top["recovered"] += retry["recovered"]
             top["lots"].extend(retry["lots"])
             top["ms"] = round(float(top["ms"]) + float(retry["ms"]), 1)
+    out["sent_ms"] = sent_ms
     out["total_opened"] = int(out.get("opened") or 0) + int(top["opened"])
     out["tickets"] = list(out.get("tickets") or []) + list(top["tickets"])
     out["topup"] = top

@@ -504,7 +504,9 @@ def _public(plan: dict) -> dict:
         # How far the entry and the exit actually landed from the times the
         # operator set: 0 means on the millisecond, negative means early.
         "open_late_ms": plan.get("open_late_ms"),
+        "open_send_late_ms": plan.get("open_send_late_ms"),
         "close_late_ms": plan.get("close_late_ms"),
+        "close_send_late_ms": plan.get("close_send_late_ms"),
         "status": plan.get("status", "scheduled"),
         "detail": plan.get("detail", ""),
         "created_ms": plan.get("created_ms"),
@@ -665,7 +667,9 @@ def _run(pid: str, cancel: threading.Event) -> None:
             exec_positions=out.get("requested", plan.get("exec_positions")),
             margin_source=out.get("margin_source", plan.get("margin_source")),
             fired_ms=_now_ms(),
-            open_late_ms=_now_ms() - int(round(open_at * 1000)))
+            open_late_ms=_now_ms() - int(round(open_at * 1000)),
+            open_send_late_ms=((int(out["sent_ms"]) - int(round(open_at * 1000)))
+                               if out.get("sent_ms") else None))
         if cur not in ("closing", "closed", "close-failed"):
             fields["status"] = "armed"
         _update(pid, **fields)
@@ -697,9 +701,9 @@ def _warm_margin(plan: dict, open_at: float,
         if delay > 0 and cancel.wait(delay):
             return
         try:
-            ok = marketexe.warm_margin(int(plan["account"]),
-                                       str(plan["symbol"]),
-                                       str(plan.get("side", "BUY")))
+            ok = marketexe.prewarm_sizing(int(plan["account"]),
+                                          str(plan["symbol"]),
+                                          str(plan.get("side", "BUY")))
             log.debug(f"news plan {pid}: margin warm-up "
                       f"{'ok' if ok else 'unavailable'}")
         except Exception as exc:
@@ -796,8 +800,10 @@ def _closer(pid: str, cancel: threading.Event) -> None:
                 _update(pid, status="expired",
                         detail="close skipped - the entry never fired")
                 return
-        _update(pid, status="closing", clip_ms=_now_ms(),
-                close_late_ms=_now_ms() - int(round(close_at * 1000)))
+        wake_ms = _now_ms()
+        _update(pid, status="closing", clip_ms=wake_ms,
+                close_send_late_ms=wake_ms - int(round(close_at * 1000)),
+                close_late_ms=wake_ms - int(round(close_at * 1000)))
         close_ms, detail = _close(plan)
         ok = ("closed" if not str(detail).lower().startswith("failed")
               else "close-failed")
