@@ -84,3 +84,27 @@ Two coding agents are editing this working tree at the same time
   helper now sends `X-API-Token` when `MT5_API_TOKEN` is exported, so a
   token-gated shell can still run the page/API smoke checks.
 git token is = '<REDACTED-PAT>' /never commit it
+
+## Scheduled-trade lot/time audit (2026-11-10, Freebuff)
+
+- `marketexe.py`: a broker margin rate was cached by (account, symbol, side)
+  only. After a terminal switch (T1 went KES demo 57525387 -> live USC
+  55059996 at 09:57) the previous rate was applied to the new account's free
+  margin, and the CPI plan previewed **40.81 lots per position** (204 lots
+  total) instead of 0.14 x 5. The cache key now includes the login, and a
+  MARGIN ack whose currency differs from the account's is refused - with no
+  leverage-formula fallback, which would repeat the same 100x error. The
+  prewarm cache also rejects funds from a login that no longer matches.
+- `bridge.py`: the reconnect branch required `b != "live"` AND `b == "live"`
+  (dead code). Kept "never yank a live feed" and dropped the contradictory
+  line, so a wrong-account terminal with a live feed is left alone and a dead
+  one still follows the session.
+- `front.py` (opencode's uncommitted hunk, kept): news plan rows print local
+  time with the UTC value in the tooltip, matching the page's "times are YOUR
+  clock" header. The rows were printing UTC next to a local "next fire"
+  column - that is why the CPI plan read 13:29 instead of 16:29 EAT.
+- `ci_smoke.py`: additive `margin_currency_guard()`.
+- Current state: T1 = 55059996 HFMarketsKE-Live2 (USC, 726.72), T2 =
+  57525389 HFMarketsKE-Demo2 (USD, 99571.81). The CPI plan is armed on
+  account 1, which is the LIVE account: full margin there is 5 x 0.14 =
+  0.7 lots. If it was meant for the KES demo 57525387, switch the slot back.

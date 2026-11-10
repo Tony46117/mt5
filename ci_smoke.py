@@ -852,6 +852,85 @@ def tail(path: Path, lines: int = 40) -> str:
     return "\n".join(body[-lines:])
 
 
+def margin_currency_guard() -> None:
+    """A broker margin rate is never reused on another account/currency.
+
+    A terminal switch (cent <-> KES demo <-> USD live) used to leave the
+    previous rate in the 60 s cache, and applying it to the new account's
+    free margin sized a 0.14-lot gold basket as 40+ lots per position
+    (2026-11-10, the CPI plan on account 1).
+    """
+    import executor
+    import marketexe
+
+    class Ack:
+        def __init__(self, reply: str):
+            self.reply = reply
+
+        def send(self, *a, **k):
+            return True, self.reply
+
+    meta = {"symbol": "XAUUSDc", "broker_symbol": "XAUUSDc", "ask": 4120.0,
+            "contract_size": 100.0, "volume_min": 0.01}
+    saved_sender = executor.sender_for
+    saved_cache = dict(marketexe._broker_margin_cache)
+    saved_ccy = dict(marketexe._broker_margin_ccy)
+    try:
+        kes = {"account": 1, "known": True, "login": "57525387",
+               "currency": "KES", "leverage": 400, "margin_free": 214680.5,
+               "equity": 214680.5, "margin": 0.0, "balance": 214680.5}
+
+        # 1. A USC rate left behind by the previous account is refused, and
+        #    no leverage-formula fallback guesses a basket from it either.
+        executor.sender_for = lambda account: Ack(
+            "10.3|4120.63|0.01|USC|0|0|0|1|0.01")
+        marketexe._broker_margin_cache.clear()
+        marketexe._broker_margin_ccy.clear()
+        per_lot, source, note = marketexe._margin_per_lot_detail(
+            1, "XAUUSDc", "BUY", meta, kes)
+        assert per_lot == 0.0, (per_lot, note)
+        assert source == "none", (source, note)
+        assert "USC" in note, note
+        sized = marketexe.full_margin_sizing(1, "XAUUSDc", "BUY",
+                                             funds=kes, meta=meta)
+        assert sized["known"] is False, sized
+        assert sized["positions"] == 0 and sized["lot"] == 0.0, sized
+
+        # 2. The pain the panel showed: 214,680 KES / 1,029.95 was 40.81 a
+        #    position.  With the rate refused it can never come back.
+        assert sized["lot"] < 1.0, sized
+
+        # 3. A rate in the account's own currency is still used.
+        executor.sender_for = lambda account: Ack(
+            "2060|4120.63|0.01|KES|0|0|0|1|0.01")
+        marketexe._broker_margin_cache.clear()
+        marketexe._broker_margin_ccy.clear()
+        per_lot, source, _ = marketexe._margin_per_lot_detail(
+            1, "XAUUSDc", "BUY", meta, kes)
+        assert source == "broker", (per_lot, source)
+        assert 200_000 < per_lot < 210_000, per_lot
+
+        # 4. After a switch the new login's rate is used, not the cached one.
+        executor.sender_for = lambda account: Ack(
+            "10.3|4120.63|0.01|USC|0|0|0|1|0.01")
+        usc = dict(kes, login="55059996", currency="USC", margin_free=726.72,
+                   equity=726.72, balance=726.72)
+        per_lot, source, note = marketexe._margin_per_lot_detail(
+            1, "XAUUSDc", "BUY", meta, usc)
+        assert source == "broker", (per_lot, source, note)
+        assert 1000 < per_lot < 1100, per_lot
+        sized = marketexe.full_margin_sizing(1, "XAUUSDc", "BUY",
+                                             funds=usc, meta=meta)
+        assert sized["positions"] == 5, sized
+        assert sized["lot"] == 0.14, sized
+    finally:
+        executor.sender_for = saved_sender
+        marketexe._broker_margin_cache.clear()
+        marketexe._broker_margin_cache.update(saved_cache)
+        marketexe._broker_margin_ccy.clear()
+        marketexe._broker_margin_ccy.update(saved_ccy)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Boot the panel and check every page renders")
     ap.add_argument("--port", type=int, default=8010)
@@ -992,6 +1071,14 @@ def main() -> int:
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"marketexe defaults: {exc}")
             print(f"FAIL marketexe <- {exc}", file=sys.stderr)
+
+        try:
+            margin_currency_guard()
+            print("OK   margin    <- broker rate never reused across accounts "
+                  "or currencies after a switch")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"margin currency guard: {exc}")
+            print(f"FAIL margin    <- {exc}", file=sys.stderr)
 
         try:
             scheduler_flexibility_defaults()

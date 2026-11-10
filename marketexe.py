@@ -184,8 +184,24 @@ def _value_per_price(meta: dict) -> float:
     return _f(meta.get("contract_size")) or 0.0
 
 
+# The account (and currency) a cached rate was measured on.  A terminal that
+# switches accounts - cent <-> KES demo <-> USD live - leaves the previous
+# rate in the 60 s cache, and applying it to the NEW account's free margin is
+# what sized a 0.14-lot gold basket as 40+ lots per position on 2026-11-10.
+# A rate is only usable on the login it was measured for, in that account's
+# own currency.
+_broker_margin_ccy: dict[tuple, str] = {}
+
+
+def _margin_cache_key(account: int, broker_symbol: str, side: str,
+                      funds: dict | None = None) -> tuple:
+    return (int(account), str((funds or {}).get("login", "") or ""),
+            str(broker_symbol), str(side).upper())
+
+
 def _broker_margin_rate(account: int, broker_symbol: str, side: str,
-                        meta: dict) -> tuple[float, str] | None:
+                        meta: dict, funds: dict | None = None,
+                        ) -> tuple[float, str] | None:
     """Initial-margin rate from the EA's OrderCalcMargin, cached briefly.
 
     The rate multiplies `price * value_per_price` to give margin in the
@@ -194,7 +210,7 @@ def _broker_margin_rate(account: int, broker_symbol: str, side: str,
     account-leverage formula cannot.  Old EAs answer "unknown cmd" and the
     formula remains the fallback.
     """
-    key = (int(account), str(broker_symbol), str(side).upper())
+    key = _margin_cache_key(account, broker_symbol, side, funds)
     now = time.monotonic()
     hit = _broker_margin_cache.get(key)
     if hit and now - hit[0] < _BROKER_MARGIN_TTL:
@@ -223,6 +239,19 @@ def _broker_margin_rate(account: int, broker_symbol: str, side: str,
                 or price <= 0 or live_vpp <= 0):
             _broker_margin_miss[key] = now + _BROKER_MARGIN_RETRY
             return None
+        # The ack carries the currency the margin is quoted in.  After a
+        # terminal switch that is NOT this account's currency, and dividing
+        # a KES balance by a USD/USC margin is a 100x mis-size.
+        ack_ccy = str(parts[3]).strip().upper() if len(parts) > 3 else ""
+        want_ccy = str((funds or {}).get("currency", "") or "").strip().upper()
+        if ack_ccy and want_ccy and ack_ccy != want_ccy:
+            log.warning(f"marketexe: account {account} is {want_ccy} but the "
+                        f"broker answered margin in {ack_ccy} - ignoring "
+                        f"that rate (stale after an account switch)")
+            _broker_margin_ccy[key] = ack_ccy
+            _broker_margin_cache.pop(key, None)
+            return None
+        _broker_margin_ccy.pop(key, None)
         rate = margin / (lot * price * live_vpp)
         note = (f"broker OrderCalcMargin {margin:.4g} "
                 f"{parts[3] if len(parts) > 3 else ''} "
@@ -261,7 +290,7 @@ def prewarm_sizing(account: int, symbol: str, side: str = "BUY") -> bool:
         _prewarm[account] = (time.monotonic(), meta, funds)
         _broker_margin_rate(account,
                             str(meta.get("broker_symbol") or symbol),
-                            str(side).upper(), meta)
+                            str(side).upper(), meta, funds)
         return True
     except Exception as exc:
         log.debug(f"marketexe: prewarm failed: {exc}")
@@ -289,9 +318,18 @@ def _margin_per_lot_detail(account: int, symbol: str, side: str,
     if value_per_price <= 0 or price <= 0:
         return 0.0, "none", "no price or tick economics"
     broker = str(meta.get("broker_symbol") or symbol)
-    exact = _broker_margin_rate(account, broker, side, meta)
+    exact = _broker_margin_rate(account, broker, side, meta, funds)
     if exact:
         return value_per_price * price * exact[0], "broker", exact[1]
+    # The broker answered, but in a currency this account is not in.  The
+    # leverage formula below would divide this account's free margin by a
+    # notional in that other currency - the same 100x error.  Refuse instead
+    # of sizing blind on a live account.
+    other = _broker_margin_ccy.get(_margin_cache_key(account, broker, side, funds))
+    if other:
+        return 0.0, "none", (f"broker margin is quoted in {other} but the "
+                             f"account is {funds.get('currency') or '?'} - no "
+                             f"FX conversion, refusing to size blind")
     lev = funds.get("leverage") or 0
     notional = value_per_price * price
     if lev and float(lev) > 0:
@@ -323,7 +361,9 @@ def warm_margin(account: int, symbol: str, side: str = "BUY") -> bool:
     try:
         meta = symbol_meta(int(account), symbol)
         broker = str(meta.get("broker_symbol") or symbol)
-        return _broker_margin_rate(int(account), broker, side, meta) is not None
+        funds = account_funds(int(account))
+        return _broker_margin_rate(int(account), broker, side, meta,
+                                   funds) is not None
     except Exception as exc:
         log.debug(f"marketexe: margin warm-up failed: {exc}")
         return False
@@ -468,7 +508,13 @@ def full_margin_sizing(account: int, symbol: str, side: str,
     if funds is None or meta is None:
         warm = _prewarmed(account, symbol)
         if warm:
-            meta, funds = warm
+            # A prewarm taken seconds before a terminal switch belongs to the
+            # PREVIOUS account; sizing the new one from it is the same mix-up
+            # the currency guard exists for, so the login must still match.
+            live_login = str((account_funds(account) or {}).get("login", "") or "")
+            warm_login = str((warm[1] or {}).get("login", "") or "")
+            if not live_login or live_login == warm_login:
+                meta, funds = warm
     funds = account_funds(account) if funds is None else funds
     meta = symbol_meta(account, symbol) if meta is None else meta
     side = str(side).upper()

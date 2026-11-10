@@ -150,7 +150,13 @@ def login_and_boot() -> tuple[bool, list[int]]:
                 stop_terminal(inst)
             install_script(inst)
             ensure_autotrading(inst)
-            launch_terminal(inst)
+            # Boot with the session credentials explicitly.  A bare
+            # launch_terminal(inst) re-read the session inside the launch,
+            # and if the session had drifted (or the profile's last-used
+            # account differed) the cold boot landed on the wrong login.
+            blk = dict(accs.get(inst) or {})
+            launch_terminal(inst,
+                            login_block=blk if blk.get("login") else None)
             st_last_start[inst] = time.monotonic()
             launched.append(inst)
             boot_res[inst] = True
@@ -581,16 +587,17 @@ class Supervisor:
 
                 fresh_session = session.file_stamp() != self._sess_stamp
                 if fresh_session:
+                    # Someone else (the engine, a login, an operator pin)
+                    # wrote the session: stay hands-off briefly so this slot
+                    # does not adopt half-written state.
+                    # The old code ALSO queued a write-back of its own
+                    # snapshot 0.6 s later.  That write was the pin drift:
+                    # a fresh live pin was reverted to the demo login in the
+                    # same second because the supervisor echoed the file it
+                    # had read before the pin.  A process must never write
+                    # back a file it did not own - the adoptions below write
+                    # directly, so the echo is gone for good.
                     self._sess_changed_at = time.monotonic()
-                    if not getattr(self, "_sess_write_scheduled", False):
-                        self._sess_write_scheduled = True
-                        self._sess_write_at = time.monotonic() + 0.6
-                        self.log(f"{DIM}schedule session file write (login switch){RESET}")
-                elif self._sess_write_scheduled:
-                    self._sess_write_scheduled = False
-                    self._sess_write_at = 0.0
-                    self.log(f"{DIM}cancel pending session write (login settled){RESET}"
-                             )
 
                 if login == expected:
                     st.ever_session = True
@@ -627,11 +634,26 @@ class Supervisor:
                     st.ever_session = True
                     self._fast_frame = True
                 elif expected and login:
-                    if (st.ever_session and not fresh_session
+                    # The terminal is the authority on which account a slot
+                    # is really in.  The old guard required st.ever_session,
+                    # so a slot whose session had drifted (failed switch, a
+                    # saved demo selection, a crash mid-login) never adopted
+                    # reality: the expectation stayed wrong forever, and the
+                    # panel read the slot as the other account (a zero-balance
+                    # demo reads as "no margin").  A live feed plus the quiet
+                    # period after a session write is enough.
+                    if (b == "live" and not fresh_session
                             and time.monotonic() - self._sess_changed_at > ADOPT_QUIET_S):
                         accs = _session_accounts()
                         a = accs.get(inst, {})
-                        if a.get("login") and a["login"] != login:
+                        # Adopt ONLY an empty slot.  Rewriting a filled slot
+                        # to whatever the terminal happens to be showing is
+                        # how a demo login left behind by a test run became
+                        # the operator's "pinned" account: the session must
+                        # express intent, and a wrong terminal must show as
+                        # wrong (identity_ok false) instead of silently
+                        # becoming the truth.
+                        if not a.get("login") and login:
                             a["login"] = login
                             if h.get("server"):
                                 a["server"] = h["server"]
@@ -657,12 +679,18 @@ class Supervisor:
                             st.ever_session = False
                             self._fast_frame = True
                     elif (expected not in ("", "?")
-                          # Only trust a header the EA is writing RIGHT NOW.
+                          # Never yank a terminal that is delivering a live
+                          # feed into a stale session expectation: that is
+                          # the heal-restart loop that flapped slots between
+                          # accounts.  Only a dead/echoing terminal follows
+                          # the session.
+                          and b != "live"
+                          # Only a dead/echoing terminal follows the session.
                           # A stale trades.csv left in the tree still carries
-                          # the previous account, and reacting to it restarts
-                          # a healthy terminal forever (seen on the CXM slots,
-                          # which never get a feed at all).
-                          and b == "live"
+                          # the previous account, so we key off the session
+                          # expectation + known credentials instead of a header
+                          # nobody is writing (seen on the CXM slots, which
+                          # never get a feed at all).
                           and known_accounts.has_credentials(expected)
                           and time.monotonic() - self._sess_changed_at > ADOPT_QUIET_S
                           and time.monotonic() - st.last_start > GRACE_S
@@ -676,20 +704,6 @@ class Supervisor:
                             st.running = True
                         self._fast_frame = True
                 self._sess_stamp = session.file_stamp()
-
-        # Fire the debounced session write, once, when the session changed
-        # and the switch settled.  session.set_accounts() writes session.json
-        # - a real filesystem flush - and doing it on every header change
-        # (ten times a second while a terminal drains into a new account)
-        # is the single biggest lag source on a login switch.
-        if self._sess_write_scheduled and time.monotonic() >= self._sess_write_at:
-            self._sess_write_scheduled = False
-            self._sess_write_at = 0.0
-            try:
-                accs = _session_accounts()
-                session.set_accounts(accs, persist=True)
-            except Exception as exc:
-                self.log(f"{RED}session file write failed: {exc}{RESET}")
 
         self._adjust_poll_interval()
 

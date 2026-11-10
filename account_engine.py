@@ -614,12 +614,15 @@ class TerminalWorker(threading.Thread):
                     f"without a restart (matched in {matched_in:.0f}s)"
                     + ("" if synced else " - broker sync pending"))
 
-        # write the slot (the other terminal's slot stays untouched)
+        # Do NOT write the session before the terminal is actually on the
+        # account.  The old pre-write was the source of every "pin drift":
+        # if the restart/verify path died between the write and the login
+        # (or the switch was abandoned), the session named an account the
+        # terminal had never reached, and the panel then read that slot as
+        # the *other* account - a demo at 0.00 looks exactly like "no
+        # margin".  Credentials are remembered here; the slot is written
+        # only after the terminal's own header reports the requested login.
         prev = session.load()
-        accs = dict(prev)
-        accs[self.inst] = {"login": login, "password": password,
-                           "server": server}
-        session.set_accounts(accs, persist=True)
         try:
             known_accounts.remember(login, password, server)
         except ValueError:
@@ -641,13 +644,17 @@ class TerminalWorker(threading.Thread):
                 login, server=server,
                 boot_ts=last_launch_ts(self.inst))
         except Exception:
-            # roll the session back so the supervisor does not chase a
-            # doomed account with repeated heal-restarts into it
-            try:
-                session.set_accounts(prev, persist=True)
-            except Exception:
-                pass
+            # Nothing was written to the session yet, so there is nothing
+            # to roll back: a failed switch leaves the slot exactly as it
+            # was instead of pointing at an account the terminal never hit.
             raise
+
+        # The terminal is verified on the requested login: now the session
+        # may follow it (the other terminal's slot stays untouched).
+        accs = dict(prev)
+        accs[self.inst] = {"login": login, "password": password,
+                           "server": server}
+        session.set_accounts(accs, persist=True)
         if ap and synced:
             # Prove-and-remember: this access point just delivered a live
             # account, so later logins to this server resolve without the

@@ -2,7 +2,33 @@
 
 from __future__ import annotations
 
-from flask import render_template_string
+import threading
+
+_TMPL_CACHE: dict[tuple[int, str], object] = {}
+_TMPL_LOCK = threading.Lock()
+
+
+def _render_page(src: str, **ctx) -> str:
+    """Render a page template that is compiled once per process.
+
+    render_template_string() re-parses and re-compiles the whole template on
+    every request.  Profiling put that compile at the entire cost of a page
+    hit (~7 ms of CPU per render; five renders took 35 ms).  These page
+    templates take only css/js, so a compiled Jinja template is safe to keep
+    and reuse across waitress threads - Template.render() builds a fresh
+    context for each call.
+    """
+    from flask import current_app
+    env = current_app.jinja_env
+    key = (id(env), src)
+    tpl = _TMPL_CACHE.get(key)
+    if tpl is None:
+        with _TMPL_LOCK:
+            tpl = _TMPL_CACHE.get(key)
+            if tpl is None:
+                tpl = env.from_string(src)
+                _TMPL_CACHE[key] = tpl
+    return tpl.render(**ctx)
 
 CSS = """
 :root{
@@ -1532,7 +1558,7 @@ refresh();setInterval(refresh,1000);
 """
 
 def render_dashboard() -> str:
-    return render_template_string(DASHBOARD_TMPL, css=CSS, js=DASHBOARD_JS)
+    return _render_page(DASHBOARD_TMPL, css=CSS, js=DASHBOARD_JS)
 
 PANEL_TMPL = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -2947,18 +2973,19 @@ async function newsLoadPlans(){
     if(sig!==NW.plansSig){NW.plansSig=sig;NW.plans=rows;newsPaintPlans()}
   }catch(e){}
 }
-/* "open 12:59:55 · close 13:00:21 UTC" from the exact times the scheduler
+/* "open 15:59:55 · close 16:00:21 local" from the exact times the scheduler
    will use (open_ms / close_ms), so the operator can check a plan against
-   the offsets they set instead of trusting the T-5s chips. */
+   the offsets they set instead of trusting the T-5s chips.  The event time
+   on this row is local too - the UTC copy lives in the event card above. */
 function newsPlanClock(p){
   const ev=Number(p.event_ms||0);if(!ev)return '';
   const lead=Number(p.open_lead_s!=null?p.open_lead_s:5);
   const lag=Number(p.close_lag_s!=null?p.close_lag_s:21);
   const openMs=Number(p.open_ms!=null?p.open_ms:ev-lead*1000);
   const closeMs=Number(p.close_ms!=null?p.close_ms:ev+lag*1000);
-  const hm=function(ms){const d=new Date(ms);return String(d.getUTCHours()).padStart(2,'0')+
-    ':'+String(d.getUTCMinutes()).padStart(2,'0')+':'+String(d.getUTCSeconds()).padStart(2,'0')};
-  return 'open '+hm(openMs)+' \u00b7 close '+hm(closeMs)+' UTC'}
+  const hm=function(ms){const d=new Date(ms);return String(d.getHours()).padStart(2,'0')+
+    ':'+String(d.getMinutes()).padStart(2,'0')+':'+String(d.getSeconds()).padStart(2,'0')};
+  return 'open '+hm(openMs)+' \u00b7 close '+hm(closeMs)+' local'}
 function newsPaintPlans(){
   const box=$id('newsPlans');if(!box)return;
   const rows=(NW.plans||[]).filter(function(p){
@@ -3243,10 +3270,10 @@ engPollSaved();setInterval(engPollSaved,10000);
 ACCOUNTS_JS = COMMON_JS + ENGINE_JS
 
 def render_panel() -> str:
-    return render_template_string(PANEL_TMPL, css=CSS, js=PANEL_JS)
+    return _render_page(PANEL_TMPL, css=CSS, js=PANEL_JS)
 
 def render_accounts() -> str:
-    return render_template_string(ACCOUNTS_TMPL, css=CSS, js=ACCOUNTS_JS)
+    return _render_page(ACCOUNTS_TMPL, css=CSS, js=ACCOUNTS_JS)
 
 ACCOUNTS_TMPL = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -3500,21 +3527,27 @@ function primeNewsEstimates(list){
      .then(function(){delete NEWS_EST_Q[k];renderSched()})
   }
 }
-/* UTC clock parts of a news plan's entry and mandatory exit: open_ms is the
-   release time minus open_lead_s, close_ms is plus close_lag_s.  These were
-   left blank in the table rows, so every armed news / full-margin plan
-   printed "-" under open at / close at. */
+/* Clock parts of a news plan's entry and mandatory exit: open_ms is the
+   release time minus open_lead_s, close_ms is plus close_lag_s.  This page
+   speaks the operator's wall clock ("times are YOUR clock"), and the news
+   rows used to print UTC here while "next fire" was local - the same plan
+   read 3 h apart in neighbouring columns.  Render local and keep the exact
+   UTC value in the cell tooltip. */
 function newsOpenClose(p){
   const ev=Number(p.event_ms||0),blank={exec_h:'',exec_m:'',exec_s:'',
-    close_h:'',close_m:'',close_s:''};
+    close_h:'',close_m:'',close_s:'',exec_utc:'',close_utc:''};
   if(!ev)return blank;
   const lead=Number(p.open_lead_s!=null?p.open_lead_s:5);
   const lag=Number(p.close_lag_s!=null?p.close_lag_s:21);
   const o=new Date(Number(p.open_ms!=null?p.open_ms:ev-lead*1000));
   const c=new Date(Number(p.close_ms!=null?p.close_ms:ev+lag*1000));
   if(isNaN(o.getTime())||isNaN(c.getTime()))return blank;
-  return {exec_h:o.getUTCHours(),exec_m:o.getUTCMinutes(),exec_s:o.getUTCSeconds(),
-          close_h:c.getUTCHours(),close_m:c.getUTCMinutes(),close_s:c.getUTCSeconds()}}
+  const utc=function(d){return String(d.getUTCHours()).padStart(2,'0')+':'+
+    String(d.getUTCMinutes()).padStart(2,'0')+':'+
+    String(d.getUTCSeconds()).padStart(2,'0')};
+  return {exec_h:o.getHours(),exec_m:o.getMinutes(),exec_s:o.getSeconds(),
+          close_h:c.getHours(),close_m:c.getMinutes(),close_s:c.getSeconds(),
+          exec_utc:utc(o),close_utc:utc(c)}}
 function renderSched(){
   const cnt={ALL:(S||[]).length,ACTIVE:(S||[]).filter(s=>s.active).length,
    OFF:(S||[]).filter(s=>!s.active).length};
@@ -3570,8 +3603,10 @@ function renderSched(){
     '<td><span class="side '+esc(s.side)+'">'+esc(s.side)+'</span></td>'+
     '<td class="num"'+(s.auto?' title="full margin - auto-sized at T-5 s from live free margin"':'')+'>'+
      (s.auto&&s.lot==null?'AUTO':fmt(s.lot,2))+'</td><td class="num">'+s.n_positions+'</td>'+
-    '<td class="mono">'+(s.exec_h!==''&&s.exec_h!=null?hhmmss(s.exec_h,s.exec_m,s.exec_s):'-')+'</td>'+
-    '<td class="mono">'+(s.close_h!==''&&s.close_h!=null?hhmmss(s.close_h,s.close_m,s.close_s):'-')+'</td>'+
+    '<td class="mono" title="'+(s.exec_utc?esc(s.exec_utc)+' UTC':'')+'">'+
+     (s.exec_h!==''&&s.exec_h!=null?hhmmss(s.exec_h,s.exec_m,s.exec_s):'-')+'</td>'+
+    '<td class="mono" title="'+(s.close_utc?esc(s.close_utc)+' UTC':'')+'">'+
+     (s.close_h!==''&&s.close_h!=null?hhmmss(s.close_h,s.close_m,s.close_s):'-')+'</td>'+
     '<td class="mut" style="font-size:11px" data-fire="'+esc(String(s.next_fire||''))+'">'+(s.active?
      '<span class="cd up"></span> \u00b7 ':'')+
     esc(localFire(s.next_fire))+'</td>'+
@@ -3679,7 +3714,7 @@ refresh();setInterval(refresh,2000);
 """
 
 def render_scheduled() -> str:
-    return render_template_string(SCHEDULED_TMPL, css=CSS, js=SCHEDULED_JS)
+    return _render_page(SCHEDULED_TMPL, css=CSS, js=SCHEDULED_JS)
 
 
 # ---------------------------------------------------------------------------
@@ -4468,7 +4503,7 @@ requestAnimationFrame(frame);
 
 
 def render_factory() -> str:
-    return render_template_string(FACTORY_TMPL, css=CSS, js=FACTORY_JS)
+    return _render_page(FACTORY_TMPL, css=CSS, js=FACTORY_JS)
 
 
 CHARTS_TMPL = """<!doctype html>
@@ -5606,4 +5641,4 @@ document.addEventListener('visibilitychange',function(){
 
 
 def render_charts() -> str:
-    return render_template_string(CHARTS_TMPL, css=CSS, js=CHARTS_JS)
+    return _render_page(CHARTS_TMPL, css=CSS, js=CHARTS_JS)
