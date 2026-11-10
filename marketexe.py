@@ -184,6 +184,26 @@ def _value_per_price(meta: dict) -> float:
     return _f(meta.get("contract_size")) or 0.0
 
 
+def _formula_units_known(meta: dict, funds: dict) -> bool:
+    """True when the leverage formula's notional is in account currency.
+
+    `_value_per_price` prefers the broker's tick economics, which are quoted
+    in the account's own currency; only when those are missing does it fall
+    back to contract_size, a notional in the SYMBOL's margin currency (USD
+    for XAUUSD).  Dividing that by the account leverage gives a margin in
+    USD, so on a KES account the result was read as 129x too small: 212
+    lots of gold from 216,369 KES instead of 0.8 (2026-11-10).
+    """
+    tick_value = _f(meta.get("tick_value")) or 0.0
+    tick_size = _f(meta.get("tick_size")) or 0.0
+    if tick_value > 0 and tick_size > 0:
+        return True
+    acc = str((funds or {}).get("currency", "") or "").strip().upper()
+    sym = str(meta.get("currency") or meta.get("margin_currency")
+              or "USD").strip().upper()
+    return not acc or acc == sym
+
+
 # The account (and currency) a cached rate was measured on.  A terminal that
 # switches accounts - cent <-> KES demo <-> USD live - leaves the previous
 # rate in the 60 s cache, and applying it to the NEW account's free margin is
@@ -330,6 +350,11 @@ def _margin_per_lot_detail(account: int, symbol: str, side: str,
         return 0.0, "none", (f"broker margin is quoted in {other} but the "
                              f"account is {funds.get('currency') or '?'} - no "
                              f"FX conversion, refusing to size blind")
+    if not _formula_units_known(meta, funds):
+        return 0.0, "none", (
+            f"no broker margin rate for {broker} and the contract-size "
+            f"formula is not in {funds.get('currency') or 'this currency'} "
+            f"- refusing to size blind")
     lev = funds.get("leverage") or 0
     notional = value_per_price * price
     if lev and float(lev) > 0:

@@ -923,6 +923,25 @@ def margin_currency_guard() -> None:
                                              funds=usc, meta=meta)
         assert sized["positions"] == 5, sized
         assert sized["lot"] == 0.14, sized
+
+        # 5. A plan armed on the PREVIOUS account's symbol (XAUUSDc on a
+        #    broker that only quotes XAUUSD): there is no broker rate at all,
+        #    and the contract-size formula prices a USD notional into a KES
+        #    balance - 212 lots of gold from 216,369 KES, every one refused.
+        executor.sender_for = lambda account: Ack("unknown symbol XAUUSDc")
+        marketexe._broker_margin_cache.clear()
+        marketexe._broker_margin_ccy.clear()
+        marketexe._broker_margin_miss.clear()
+        bare = {"symbol": "XAUUSDc", "broker_symbol": "XAUUSDc",
+                "ask": 4076.52, "bid": 4076.2, "contract_size": 100.0,
+                "volume_min": 0.01, "volume_step": 0.01}
+        per_lot, source, note = marketexe._margin_per_lot_detail(
+            1, "XAUUSDc", "BUY", bare, kes)
+        assert per_lot == 0.0, (per_lot, note)
+        assert source == "none", (source, note)
+        sized = marketexe.full_margin_sizing(1, "XAUUSDc", "BUY",
+                                             funds=kes, meta=bare)
+        assert sized["positions"] == 0 and sized["lot"] == 0.0, sized
     finally:
         executor.sender_for = saved_sender
         marketexe._broker_margin_cache.clear()
