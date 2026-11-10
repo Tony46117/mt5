@@ -427,6 +427,24 @@ def api_fullmargin_plan():
     spots = read_spots()
     if broker_sym not in spots or not spots[broker_sym][0]:
         return _fail("no live quote for " + symbol)
+    # The spot feed is shared by both terminals and can still carry the
+    # PREVIOUS account's names after a switch, so it cannot say whether this
+    # symbol exists on THIS terminal.  A plan armed on the other account's
+    # name (XAUUSD on a cent account, or XAUUSDc after switching back) fires
+    # "unknown symbol" at the release and never trades - refuse it here.
+    try:
+        from spot import read_symbol_catalogue
+        catalogue = read_symbol_catalogue(account)
+        if catalogue and not any(str(k).upper() == broker_sym.upper()
+                                 for k in catalogue):
+            near = sorted(k for k in catalogue
+                          if str(k).upper().startswith(str(symbol)[:3].upper()))[:4]
+            return _fail(
+                f"{broker_sym} is not quoted on account {account}'s terminal "
+                f"- that plan would fire \"unknown symbol\" and never trade"
+                + (f" (this account quotes {', '.join(near)})" if near else ""))
+    except Exception:
+        pass
     try:
         _sym = broker_prober.get_prober().report()["terminals"] \
             .get(str(account), {}).get(broker_sym)
@@ -1117,6 +1135,24 @@ def api_news_plan():
     spots = read_spots()
     if broker_sym not in spots or not spots[broker_sym][0]:
         return _fail("no live quote for " + symbol)
+    # The spot feed is shared by both terminals and can still carry the
+    # PREVIOUS account's names after a switch, so it cannot say whether this
+    # symbol exists on THIS terminal.  A plan armed on the other account's
+    # name (XAUUSD on a cent account, or XAUUSDc after switching back) fires
+    # "unknown symbol" at the release and never trades - refuse it here.
+    try:
+        from spot import read_symbol_catalogue
+        catalogue = read_symbol_catalogue(account)
+        if catalogue and not any(str(k).upper() == broker_sym.upper()
+                                 for k in catalogue):
+            near = sorted(k for k in catalogue
+                          if str(k).upper().startswith(str(symbol)[:3].upper()))[:4]
+            return _fail(
+                f"{broker_sym} is not quoted on account {account}'s terminal "
+                f"- that plan would fire \"unknown symbol\" and never trade"
+                + (f" (this account quotes {', '.join(near)})" if near else ""))
+    except Exception:
+        pass
     try:
         _sym = broker_prober.get_prober().report()["terminals"] \
             .get(str(account), {}).get(broker_sym)

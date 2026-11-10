@@ -109,14 +109,20 @@ git token is = '<REDACTED-PAT>' /never commit it
   account 1, which is the LIVE account: full margin there is 5 x 0.14 =
   0.7 lots. If it was meant for the KES demo 57525387, switch the slot back.
 
-## Sizing follow-up: slot 1 back on the demo (2026-11-10, Freebuff)
+## Sizing follow-up: the symbol must match the account (2026-11-10, Freebuff)
 
-- Terminal 1 was moved OFF the live cent account (55059996) at 15:17, at the
-  operator's request, to the KES demo 57525387 @ HFMarketsKE-Demo2
-  (216,369.93 KES). Slot 2 stays on 57525389.
-- The CPI plan had been armed on XAUUSDc, which only the cent account
-  quotes; the demo quotes XAUUSD. It was cancelled and re-armed as
-  #6a42cee7 (same release, T-10 s / T+15 s, full margin) against XAUUSD.
+- Terminal 1 was moved to the KES demo 57525387 @ HFMarketsKE-Demo2 at
+  15:17 (a "no live execution" request) and then logged back into the cent
+  account 55059996 @ HFMarketsKE-Live2 at 15:28:36. Plans follow the SLOT,
+  so the CPI plan is back on the cent account.
+- The plan must carry the symbol the CURRENT account quotes: XAUUSDc on the
+  cent account, XAUUSD on the KES demo. It is now #41a6574c XAUUSDc (same
+  release, T-10 s / T+15 s, full margin); the XAUUSD version (#6a42cee7)
+  was cancelled.
+- `app.py`: `/api/news/plan` and the legacy full-margin route now refuse a
+  symbol missing from the account's own terminal catalogue, so a plan can
+  no longer be armed on the other account's symbol and silently fire
+  "unknown symbol" at the release.
 - `marketexe.py`: the leverage formula's contract-size fallback is a
   notional in the SYMBOL's margin currency, so on a KES balance it sized
   212 lots of gold instead of 0.8. It is now refused unless the broker's
