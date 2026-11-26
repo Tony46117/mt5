@@ -30,6 +30,7 @@ from executor import start_scheduler, sender_for
 from monitor import read_positions, account_info
 import stopexe as stopexe_mod
 import stopsl
+import takeprofit
 import ms as ms_mod
 import marketexe
 import metrics
@@ -397,6 +398,9 @@ def api_fullmargin_plan():
     symbol = str(d.get("symbol", "")).strip()
     if not symbol:
         return _fail("symbol is required")
+    _xg = _cross_gold_guard(symbol)
+    if _xg:
+        return _xg
     side = str(d.get("side", "")).upper()
     if side not in ("BUY", "SELL"):
         return _fail("side must be BUY or SELL")
@@ -691,6 +695,21 @@ def _lot_check(account: int, broker_symbol: str, lot: float) -> str | None:
 
 def _fail(msg: str, code: int = 400):
     return jsonify({"ok": False, "error": msg}), code
+
+def _cross_gold_guard(symbol: str):
+    """Refuse gold priced in a non-USD currency (XAUEUR, XAUGBP, ...).
+
+    Execution is USD gold only; XAUEUR is a different instrument and must
+    not be armed in place of XAUUSD.
+    """
+    try:
+        from spot import is_cross_gold
+    except Exception:
+        return None
+    if symbol and is_cross_gold(symbol):
+        return _fail(f"{symbol} is cross-currency gold - trade XAUUSD "
+                     f"(or this account's XAUUSD variant) instead")
+    return None
 
 # ---------------- factory HUD (scheduled-trades sub-section) ----------------
 # factory.py draws its HUD with tkinter/PIL, which cannot run inside a
@@ -1109,6 +1128,9 @@ def api_news_plan():
     symbol = str(d.get("symbol", "")).strip()
     if not symbol:
         return _fail("symbol is required")
+    _xg = _cross_gold_guard(symbol)
+    if _xg:
+        return _xg
     side = str(d.get("side", "")).upper()
     if side not in ("BUY", "SELL"):
         return _fail("side must be BUY or SELL (one direction per account)")
@@ -1428,7 +1450,9 @@ def api_dashboard():
                     a["stats"] = {"trades_taken": 0, "open": 0, "closed": 0, "wins": 0, "losses": 0, "winrate": 0.0, "net_closed": 0.0, "pairs": {}}
                     a["equity_curve"] = []
                     a["pairs"] = {}
-        return jsonify({"ok": True, "ts": snap["ts"], "accounts": snap["accounts"], "system": _system()})
+        snap["spots"] = {k: [b, a] for k, (b, a, _t) in read_spots().items() if b}
+        return jsonify({"ok": True, "ts": snap["ts"], "accounts": snap["accounts"],
+                        "system": _system(), "spots": snap["spots"]})
     except Exception as exc:
         log.error(f"/api/dashboard error: {exc}")
         return jsonify({"ok": False, "error": str(exc), "accounts": {"1": {}, "2": {}}, "system": _system()}), 500
@@ -1564,6 +1588,9 @@ def api_trade():
     if account not in (1, 2):
         return _fail("account must be 1 or 2")
     symbol = str(d.get("symbol", "")).strip()
+    _xg = _cross_gold_guard(symbol)
+    if _xg:
+        return _xg
     side = str(d.get("side", "")).upper()
     if side not in ("BUY", "SELL"):
         return _fail("side must be BUY or SELL")
@@ -1662,6 +1689,9 @@ def api_order():
     if account not in (1, 2):
         return _fail("account must be 1 or 2")
     symbol = str(d.get("symbol", "")).strip()
+    _xg = _cross_gold_guard(symbol)
+    if _xg:
+        return _xg
     ptype = (str(d.get("type", "")).upper()
              .replace(" ", "").replace("_", "").replace("-", ""))
     if ptype not in ("BUYLIMIT", "BUYSTOP", "SELLLIMIT", "SELLSTOP"):
@@ -1827,6 +1857,9 @@ def api_stopexe():
     symbol = str(d.get("symbol", "")).strip()
     if not symbol:
         return _fail("symbol is required")
+    _xg = _cross_gold_guard(symbol)
+    if _xg:
+        return _xg
     try:
         lot = float(d.get("lot", 0))
     except (TypeError, ValueError):
@@ -1973,8 +2006,9 @@ def api_stops():
     absolute stop to every position of that pair, a pip level puts a BUY
     that many pips below the live bid and a SELL that many above the live
     ask.  With dry_run the request only resolves the plan (the panel
-    previews with it).  Real runs write one SLPOS per position in one
-    batch, so the whole account is re-stopped in a single EA drain.
+    previews with it).  Real runs write one SLPOS per position and one
+    MODIFY per resting stop/limit order in one batch, so the whole
+    account is re-stopped in a single EA drain.
     """
     d = request.get_json(silent=True) or {}
     try:
@@ -2027,6 +2061,71 @@ def api_stops():
     return jsonify(res)
 
 
+@app.post("/api/tps")
+@rate_limit(max_requests=240, window=60)
+def api_tps():
+    """TP: move the take profit of EVERY open position of one account.
+
+    Body: {"account": 1, "symbols": {"XAUUSD": {"mode": "price",
+    "value": 4150}, "USDJPY": {"mode": "pips", "value": 10}},
+    "dry_run": false}.  Mirror image of /api/stops: one target per pair,
+    written to every open position of that pair, and the protective stop
+    is left untouched.  With dry_run the request only resolves the plan
+    (the panel previews with it).  Real runs write one TPPOS per position
+    and one MODIFY per resting stop/limit order in one batch, so the whole
+    account is re-targeted in a single drain.
+    """
+    d = request.get_json(silent=True) or {}
+    try:
+        account = int(d.get("account", 0))
+    except (TypeError, ValueError):
+        return _fail("bad account")
+    if account not in (1, 2):
+        return _fail("account must be 1 or 2")
+    raw_specs = d.get("symbols")
+    if not isinstance(raw_specs, dict) or not raw_specs:
+        return _fail("name at least one pair")
+    specs: dict[str, dict] = {}
+    for raw_sym, spec in raw_specs.items():
+        sym = str(raw_sym or "").strip()
+        if not sym:
+            continue
+        if not isinstance(spec, dict):
+            return _fail(f"bad level for {sym}")
+        mode = str(spec.get("mode") or "pips").lower()
+        if mode not in ("price", "pips"):
+            return _fail(f"bad mode for {sym} - price or pips")
+        try:
+            value = float(spec.get("value"))
+        except (TypeError, ValueError):
+            return _fail(f"no level for {sym}")
+        specs[sym] = {"mode": mode, "value": value}
+    if not specs:
+        return _fail("name at least one pair")
+    dry_run = bool(d.get("dry_run"))
+    try:
+        res = takeprofit.apply_tps(account, specs, dry_run=dry_run)
+    except Exception as exc:
+        log.error(f"/api/tps error account={account}: {exc}")
+        return _fail(str(exc), code=500)
+    if not dry_run:
+        for it in res.get("plan") or []:
+            try:
+                vol = float(it.get("volume") or 0)
+            except (TypeError, ValueError):
+                vol = 0.0
+            threading.Thread(
+                target=db.log_fired,
+                args=(0, account, it.get("symbol") or "-",
+                      it.get("side") or "-", vol, "manual-tp",
+                      str(it.get("ticket") or ""), bool(it.get("ok")),
+                      str(it.get("detail") or it.get("error") or "")),
+                kwargs={"ms": res.get("wall_ms")},
+                daemon=True, name="manual-tp-log").start()
+    res["ok"] = True
+    return jsonify(res)
+
+
 @app.post("/api/close-all")
 @rate_limit(max_requests=12, window=60)
 def api_close_all():
@@ -2036,13 +2135,13 @@ def api_close_all():
     pair = None if raw.upper() == "ALL" else raw
     try:
         import close as closer
-        # Ack as soon as the EA has flighted every close.  The old path
-        # waited for the position book to empty (up to 3 x 15 s, joined
-        # across both terminals), which is what made the red CLOSE bar sit
-        # on "closing..." for seconds.  The proof still happens - just off
-        # the request, one verifier per account that re-issues anything
-        # left standing.
-        res = closer.close_all_fast(pair, timeout=8.0)
+        # Hand CLOSEALL to every terminal in the SAME tick: no account waits
+        # for another broker's ack before its own close is even written.  The
+        # old path replied on the ack (one per terminal), so the slowest
+        # reply decided when the request returned and the two books visibly
+        # closed in turn.  The proof still happens - just off the request,
+        # one verifier per account that re-issues anything left standing.
+        res = closer.close_all_now(pair)
     except Exception as exc:
         return _fail(str(exc), code=500)
     for n, row in res.get("accounts", {}).items():
@@ -2053,7 +2152,7 @@ def api_close_all():
                              name=f"close-all-verify-{n}").start()
     accs = res.get("accounts", {})
     detail = "  |  ".join(
-        f"A{n}: {'OK' if v.get('ok') else v.get('detail', 'failed')}"
+        f"A{n}: {'CLOSING' if v.get('ok') else v.get('detail', 'failed')}"
         for n, v in sorted(accs.items()))
     payload = {"detail": detail, "wall_ms": res.get("wall_ms", 0.0),
                "accounts": accs}
@@ -2104,6 +2203,9 @@ def api_schedule():
         return _fail("side must be BUY or SELL")
     if not pair:
         return _fail("pair is required")
+    _xg = _cross_gold_guard(pair)
+    if _xg:
+        return _xg
     if lot <= 0 or lot > 100:
         return _fail("lot out of range")
     if not 1 <= n <= 50:
@@ -2178,6 +2280,9 @@ def api_schedule_update():
             pair = str(d["pair"]).strip()
             if not pair:
                 return _fail("pair is required")
+            _xg = _cross_gold_guard(pair)
+            if _xg:
+                return _xg
             updates["pair"] = pair
         if "side" in d:
             side = str(d["side"]).upper()

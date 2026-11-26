@@ -49,6 +49,56 @@ def close_account_fast(acc_num: int, pair: str | None, results: dict,
     results[acc_num] = (ok, detail, (time.perf_counter() - t0) * 1000.0)
 
 
+def close_account_now(acc_num: int, pair: str | None,
+                      results: dict) -> None:
+    """Hand CLOSEALL to this terminal and return at once - no ack wait.
+
+    The EA drains exec_in.*.txt in one pass, so the close is flighted when
+    the file lands.  Waiting for the broker's reply here is what made the
+    red CLOSE bar close one account before it even addressed the other.
+    """
+    t0 = time.perf_counter()
+    try:
+        from spot import resolve_symbol as _resolve
+        target = _resolve(pair, acc_num) if pair else "ALL"
+        ok, detail = sender_for(acc_num).dispatch("CLOSEALL", target)
+    except Exception as exc:            # a close must never abort the thread
+        ok, detail = False, f"exception: {exc}"
+    results[acc_num] = (ok, detail, (time.perf_counter() - t0) * 1000.0)
+
+
+def close_all_now(pair: str | None = None,
+                  accounts: list[int] | None = None) -> dict:
+    """Send CLOSEALL to every terminal in the SAME tick, no ack wait.
+
+    Both command files are written before either broker reply is read, so
+    no account can take its turn after another.  The caller verifies the
+    book afterwards (app._close_verify_worker re-issues anything left).
+    """
+    known = read_accounts()
+    wanted = [n for n in (1, 2) if accounts is None or n in accounts]
+    active = [n for n in wanted if known.get(n, {}).get("login")]
+    results: dict[int, tuple[bool, str, float]] = {}
+    threads = [threading.Thread(target=close_account_now,
+                                args=(n, pair, results),
+                                daemon=True, name=f"close-now-{n}")
+               for n in active]
+    wall0 = time.perf_counter()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    wall_ms = (time.perf_counter() - wall0) * 1000.0
+    out: dict[int, dict] = {}
+    for n in (1, 2):
+        if n not in active:
+            out[n] = {"ok": False, "detail": "not logged in", "ms": 0.0}
+            continue
+        ok, detail, ms = results.get(n, (False, "no result", 0.0))
+        out[n] = {"ok": ok, "detail": detail, "ms": round(ms, 1)}
+    return {"accounts": out, "wall_ms": round(wall_ms, 1)}
+
+
 def close_all_fast(pair: str | None = None,
                    accounts: list[int] | None = None,
                    timeout: float = NEWS_CLOSE_TIMEOUT_S) -> dict:

@@ -1,6 +1,6 @@
 
 #property copyright "spot bridge"
-#property version   "1.82"
+#property version   "1.83"
 
 #define SPOT_FILE    "spots.csv"
 #define TRADES_FILE  "trades.csv"
@@ -1574,6 +1574,90 @@ void ExecuteLine(string line)
        DumpTrades();
        AppendOut(id, "OK", DoubleToString(sl, digits) + "|" +
                  DoubleToString(tp, digits) + "|" +
+                 DoubleToString(bid, digits) + "|" +
+                 DoubleToString(ask, digits));
+       return;
+      }
+
+    // TPPOS\tposition_ticket\ttp	[sl]
+    // Attach or move the TAKE PROFIT on an OPEN position with
+    // TRADE_ACTION_SLTP, leaving the protective stop exactly as it is.
+    // The panel's green TP button writes one TPPOS per open position of
+    // the account in ONE batch, mirroring STOP's SLPOS.  Same refusal
+    // rules, mirrored: a BUY target must sit ABOVE the live bid, a SELL
+    // target BELOW the live ask, and a target inside the broker's
+    // stops/freeze level is widened to that minimum (the level the ack
+    // reports back).
+    if(cmd == "TPPOS" && k >= 4)
+      {
+       ulong ticket = (ulong)StringToInteger(p[2]);
+       if(!PositionSelectByTicket(ticket))
+         {
+          AppendOut(id, "ERR", "no open position " + p[2]);
+          return;
+         }
+       string sym = PositionGetString(POSITION_SYMBOL);
+       long   ptype = PositionGetInteger(POSITION_TYPE);
+       double bid = SymbolInfoDouble(sym, SYMBOL_BID);
+       double ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+       if(bid <= 0.0 || ask <= 0.0)
+         {
+          AppendOut(id, "ERR", "no quote for " + sym);
+          return;
+         }
+       int    digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+       double point  = SymbolInfoDouble(sym, SYMBOL_POINT);
+       double stops  = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * point;
+       double freeze = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_FREEZE_LEVEL) * point;
+       double mind   = MathMax(stops, freeze) + point;
+       double sl = PositionGetDouble(POSITION_SL);
+       double tp = NormalizeDouble(StringToDouble(p[3]), digits);
+       if(tp <= 0.0)
+         {
+          AppendOut(id, "ERR", "target must be above zero");
+          return;
+         }
+       if(ptype == POSITION_TYPE_BUY)
+         {
+          if(tp <= bid)
+            {
+             AppendOut(id, "ERR", "BUY target " + DoubleToString(tp, digits) +
+                       " must sit ABOVE the bid " + DoubleToString(bid, digits));
+             return;
+            }
+          if(tp - bid < mind)
+             tp = NormalizeDouble(bid + mind, digits);
+         }
+       else
+         {
+          if(tp >= ask)
+            {
+             AppendOut(id, "ERR", "SELL target " + DoubleToString(tp, digits) +
+                       " must sit BELOW the ask " + DoubleToString(ask, digits));
+             return;
+            }
+          if(ask - tp < mind)
+             tp = NormalizeDouble(ask - mind, digits);
+         }
+       MqlTradeRequest treq;
+       MqlTradeResult  tres;
+       ZeroMemory(treq);
+       ZeroMemory(tres);
+       treq.action   = TRADE_ACTION_SLTP;
+       treq.position = ticket;
+       treq.symbol   = sym;
+       treq.sl       = sl;
+       treq.tp       = tp;
+       if(!OrderSend(treq, tres) ||
+          (tres.retcode != TRADE_RETCODE_DONE &&
+           tres.retcode != TRADE_RETCODE_PLACED))
+         {
+          AppendOut(id, "ERR", "tptp retcode " +
+                    IntegerToString((long)tres.retcode) + " " + tres.comment);
+          return;
+         }
+       DumpTrades();
+       AppendOut(id, "OK", DoubleToString(tp, digits) + "|0.0|" +
                  DoubleToString(bid, digits) + "|" +
                  DoubleToString(ask, digits));
        return;

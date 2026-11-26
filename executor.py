@@ -352,6 +352,34 @@ class SendCommand:
                               parts[2].decode(errors="replace"))
                     break
 
+    def dispatch(self, *parts: str) -> tuple[bool, str]:
+        """Hand a command to the EA and return without waiting for its ack.
+
+        The EA drains every exec_in.*.txt in one pass, so a command is
+        flighted the moment its file lands; the reply only confirms it.  A
+        close must not sit on one broker's reply before the other terminal
+        is even addressed - that is what made the red CLOSE bar look like it
+        closed account 1 and then account 2.  Callers use the ack-free path
+        when they verify the book right after (close.py does).
+        """
+        with self._command_lock((parts,)):
+            files_dir, _out_path, ptr_file = self._get_paths()
+            try:
+                _ensure_files_dir(files_dir)
+            except OSError as exc:
+                return False, f"terminal {self.inst} files dir unavailable: {exc}"
+            try:
+                cid, cmd_file = self._write_cmd(files_dir, parts)
+            except OSError as exc:
+                return False, f"cannot write command file: {exc}"
+            try:
+                ptr_tmp = files_dir / f"exec_next.{cid}.tmp"
+                ptr_tmp.write_text(cmd_file.name, encoding="ascii")
+                ptr_tmp.replace(ptr_file)
+            except OSError:
+                pass
+        return True, f"sent {parts[0]} ({cmd_file.name})"
+
     def send_batch(self, *commands: tuple[str, ...],
                    timeout: float | None = None) -> list[tuple[bool, str]]:
         results: list[tuple[bool, str]] = [(False, "no command")] * len(commands)

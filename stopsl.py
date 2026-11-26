@@ -15,11 +15,19 @@ A level arrives as either
       price, so a BUY is stopped 10 pips below the live bid and a SELL
       10 pips above the live ask.
 
-One ``send_batch`` (one SLPOS per position) re-stops the whole account in
-a single EA drain instead of N round trips; accounts with more positions
-than the EA's per-drain guard are chunked, each chunk still one batch.
+One ``send_batch`` (one SLPOS per position, one MODIFY per resting order)
+re-stops the whole account in a single EA drain instead of N round trips;
+accounts with more items than the EA's per-drain guard are chunked, each
+chunk still one batch.
 
-A level on the wrong side of the live price is refused per position, never
+Resting stop/limit orders of a listed pair are re-stopped too, through the
+EA's MODIFY (it keeps the order's own price and its target: ``tp=0`` means
+"leave the take profit as it is").  An order's level is resolved against
+its own ORDER price, because that is where it will fill and what the
+broker validates its stops against - pips on an order mean pips from that
+price, not from the current market.
+
+A level on the wrong side of the live price is refused per item, never
 flipped: a typo must not arm a stop one point from the market.  A level
 that is protective but sits inside the broker's
 SYMBOL_TRADE_STOPS_LEVEL/FREEZE_LEVEL is widened to that minimum (the EA
@@ -78,19 +86,39 @@ def _broker_min_distance(symbol: str, account: int, digits: int) -> float:
     return (levels + 1) * point
 
 
+def _order_side(order_type: str) -> str:
+    """BUY/SELL for orders.csv's four stop/limit types, '' for anything else.
+
+    Stop-limit orders are left alone: TRADE_ACTION_MODIFY needs their
+    stoplimit price and touching them blind could break the order.
+    """
+    t = str(order_type or "").strip().upper()
+    if t in ("BUY LIMIT", "BUY STOP"):
+        return "BUY"
+    if t in ("SELL LIMIT", "SELL STOP"):
+        return "SELL"
+    return ""
+
+
 def resolve_stop(pos: dict, account: int, spec: dict) -> dict:
-    """Stop for one position: {ticket, side, sl, pips, adjusted, error}."""
+    """Stop for one position or order: {kind, ticket, side, sl, ...}."""
     from stopexe import digits_for, pip_size
 
+    kind = "pending" if str(pos.get("kind") or "") == "pending" else "position"
+    side = str(pos.get("side") or "").upper()
+    if kind == "pending":
+        side = _order_side(pos.get("type")) or side
     item = {
+        "kind": kind,
         "ticket": str(pos.get("ticket") or ""),
         "symbol": str(pos.get("symbol") or ""),
-        "side": str(pos.get("side") or "").upper(),
+        "side": side,
+        "type": str(pos.get("type") or ""),
         "volume": pos.get("volume"),
-        "open": pos.get("open"),
+        "open": pos.get("open") or pos.get("price"),
         "mode": str(spec.get("mode") or "pips").lower(),
         "requested": spec.get("value"),
-        "digits": 0, "sl": None, "pips": None,
+        "digits": 0, "ref": None, "sl": None, "pips": None,
         "adjusted": False, "ok": False, "error": "",
     }
     try:
@@ -102,13 +130,28 @@ def resolve_stop(pos: dict, account: int, spec: dict) -> dict:
         item["error"] = f"unknown position side {item['side']!r}"
         return item
     try:
-        broker_sym, bid, ask, quote = _live_quote(item["symbol"])
-        digits = digits_for(broker_sym, quote)
+        # An order's stops are validated against its own open price, and
+        # that is where pips are measured from.  A live position uses the
+        # price side it exits at (BUY bid, SELL ask).
+        broker_sym = item["symbol"]
+        if kind == "pending":
+            price_s = str(pos.get("price") or "").strip()
+            try:
+                ref = float(price_s)
+            except (TypeError, ValueError):
+                raise ValueError("resting order has no price")
+            if ref <= 0:
+                raise ValueError("resting order has no price")
+            digits = digits_for(broker_sym, price_s)
+        else:
+            broker_sym, bid, ask, quote = _live_quote(item["symbol"])
+            digits = digits_for(broker_sym, quote)
+            ref = bid if item["side"] == "BUY" else ask
         pip = pip_size(broker_sym, digits)
         if pip <= 0:
             raise ValueError(f"cannot size a pip for {broker_sym}")
         item["digits"] = digits
-        ref = bid if item["side"] == "BUY" else ask
+        item["ref"] = round(ref, digits)
         if item["mode"] == "price":
             if value <= 0:
                 raise ValueError("stop price must be above zero")
@@ -121,26 +164,28 @@ def resolve_stop(pos: dict, account: int, spec: dict) -> dict:
             sl = round(sl, digits)
         mind = _broker_min_distance(broker_sym, account, digits)
         step = 10.0 ** digits
+        where = "the live bid" if kind == "position" else "the order price"
+        where_sell = "the live ask" if kind == "position" else "the order price"
         if item["side"] == "BUY":
-            if sl >= bid:
+            if sl >= ref:
                 raise ValueError(
-                    f"stop {sl:.{digits}f} must sit below the live bid "
-                    f"{bid:.{digits}f}")
-            if bid - sl < mind:
+                    f"stop {sl:.{digits}f} must sit below {where} "
+                    f"{ref:.{digits}f}")
+            if ref - sl < mind:
                 # round first, then step away from the price if rounding
                 # landed back inside the broker's minimum distance
-                sl = round(bid - mind, digits)
-                if bid - sl < mind:
+                sl = round(ref - mind, digits)
+                if ref - sl < mind:
                     sl = round(sl - 1.0 / step, digits)
                 item["adjusted"] = True
         else:
-            if sl <= ask:
+            if sl <= ref:
                 raise ValueError(
-                    f"stop {sl:.{digits}f} must sit above the live ask "
-                    f"{ask:.{digits}f}")
-            if sl - ask < mind:
-                sl = round(ask + mind, digits)
-                if sl - ask < mind:
+                    f"stop {sl:.{digits}f} must sit above {where_sell} "
+                    f"{ref:.{digits}f}")
+            if sl - ref < mind:
+                sl = round(ref + mind, digits)
+                if sl - ref < mind:
                     sl = round(sl + 1.0 / step, digits)
                 item["adjusted"] = True
         item["sl"] = round(sl, digits)
@@ -152,10 +197,12 @@ def resolve_stop(pos: dict, account: int, spec: dict) -> dict:
 
 
 def build_plan(account: int, specs: dict) -> dict:
-    """Resolve a level for every open position of every listed pair."""
+    """Resolve a level for every open position AND resting order of a pair."""
     from monitor import read_positions
+    from spot import read_pending_orders
 
     rows = read_positions(int(account))
+    orders = read_pending_orders(int(account))
     wanted = {str(sym).upper(): (str(sym), spec)
               for sym, spec in (specs or {}).items()}
     plan: list[dict] = []
@@ -166,10 +213,31 @@ def build_plan(account: int, specs: dict) -> dict:
             continue
         seen.add(key)
         plan.append(resolve_stop(pos, int(account), wanted[key][1]))
+    for order in orders:
+        key = str(order.get("symbol") or "").upper()
+        # only stop/limit orders have a BUY/SELL side we can address
+        if key not in wanted or not _order_side(order.get("type")):
+            continue
+        seen.add(key)
+        item = dict(order)
+        item["kind"] = "pending"
+        plan.append(resolve_stop(item, int(account), wanted[key][1]))
     unmatched = [name for key, (name, _spec) in wanted.items()
                  if key not in seen]
     return {"account": int(account), "plan": plan, "unmatched": unmatched,
-            "open_positions": len(rows)}
+            "open_positions": len(rows), "pending_orders": len(orders)}
+
+
+def _command(it: dict) -> tuple[str, ...]:
+    """EA command for one plan row: SLPOS for a position, MODIFY for an order.
+
+    MODIFY keeps the field that arrives as 0, so the order's take profit is
+    left exactly as it is - only the stop moves.
+    """
+    level = f"{it['sl']:.{it['digits']}f}"
+    if it.get("kind") == "pending":
+        return ("MODIFY", it["ticket"], level, "0")
+    return ("SLPOS", it["ticket"], level)
 
 
 def apply_stops(account: int, specs: dict, dry_run: bool = False) -> dict:
@@ -188,8 +256,7 @@ def apply_stops(account: int, specs: dict, dry_run: bool = False) -> dict:
         t0 = time.perf_counter()
         for start in range(0, len(todo), BATCH_SIZE):
             chunk = todo[start:start + BATCH_SIZE]
-            cmds = [("SLPOS", it["ticket"],
-                     f"{it['sl']:.{it['digits']}f}") for it in chunk]
+            cmds = [_command(it) for it in chunk]
             try:
                 results = list(sender.send_batch(*cmds,
                                                  timeout=DEFAULT_TIMEOUT_S))
@@ -201,15 +268,23 @@ def apply_stops(account: int, specs: dict, dry_run: bool = False) -> dict:
             for it, (ok, detail) in zip(chunk, results):
                 if not ok and "unknown cmd" in str(detail):
                     it["ok"] = False
-                    it["error"] = ("terminal EA predates SLPOS - attach "
-                                   "SpotDump.mq5 v1.82 (recompile) and "
-                                   "restart the terminal, then retry")
+                    if it.get("kind") == "pending":
+                        it["error"] = ("terminal EA predates MODIFY - attach "
+                                       "SpotDump.mq5 v1.78+ (recompile) and "
+                                       "restart the terminal, then retry")
+                    else:
+                        it["error"] = ("terminal EA predates SLPOS - attach "
+                                       "SpotDump.mq5 v1.82 (recompile) and "
+                                       "restart the terminal, then retry")
                     continue
                 it["ok"] = bool(ok)
                 it["detail"] = str(detail)
                 if ok:
-                    # ack is sl|tp|bid|ask - trust the level the EA clamped
-                    head = str(detail).split("|")[0]
+                    # position ack is sl|tp|bid|ask; order ack is
+                    # price|ticket|sl|tp - trust the level the EA clamped
+                    parts = str(detail).split("|")
+                    head = (parts[2] if len(parts) > 2 else "") \
+                        if it.get("kind") == "pending" else parts[0]
                     try:
                         landed = float(head)
                         if it["sl"] is not None:
@@ -226,19 +301,23 @@ def apply_stops(account: int, specs: dict, dry_run: bool = False) -> dict:
 
     total = len(plan)
     failed = len(unroutable)
+    resting = sum(1 for it in plan if it.get("kind") == "pending")
     if dry_run:
-        detail = f"plan: {total} position(s)"
+        detail = f"plan: {total - resting} position(s)"
+        if resting:
+            detail += f" + {resting} resting order(s)"
     elif not plan:
-        detail = "no open positions on the selected pairs"
+        detail = "no open positions or pending orders on the selected pairs"
     else:
         detail = f"{applied}/{total} stops moved"
     skipped = built["unmatched"]
     if skipped:
-        detail += f"; no open position on {', '.join(skipped)}"
+        detail += f"; nothing open or resting on {', '.join(skipped)}"
     if failed:
         detail += f"; {failed} rejected - {unroutable[0]['error']}"
     return {"account": int(account), "dry_run": bool(dry_run),
             "detail": detail, "plan": plan, "unmatched": built["unmatched"],
             "open_positions": built["open_positions"],
+            "pending_orders": built["pending_orders"],
             "applied": applied, "failed": failed,
             "wall_ms": round(wall, 1)}

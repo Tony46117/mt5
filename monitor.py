@@ -13,8 +13,8 @@ import datetime as dt
 from config import setup_logging
 
 from spot import (
-    BOLD, DIM, RESET, GREEN, RED, YELLOW, read_accounts, pick_terminal, read_header, scan_terminals,
-    ensure_terminal, restart_terminal, install_script, setup_terminal2,
+    BOLD, DIM, RESET, GREEN, RED, YELLOW, read_accounts, pick_terminal, read_header,
+    scan_terminals, ensure_terminal, restart_terminal, install_script, setup_terminal2,
     compiled_paths, term_running, feed_age, WINEPREFIX, MT5_DIR2, TERMINALS,
 )
 
@@ -34,11 +34,10 @@ TERM_TTL_S = 2.0
 # Closes this monitor saw itself, kept for the life of this run.
 CLOSED_MAX = 200
 # How often the SCREEN may be repainted (data is still polled every
-# --interval).  A table of prices that changes ten times a second reads as
-# flicker even when nothing is redrawn wrongly; htop-style tools repaint
-# about twice a second instead.  Fastest practical value so a genuinely
-# stale frame is re-anchored in under a second.
-DEFAULT_REFRESH_S = 2.0
+# --interval).  _paint() rewrites only the LINES that changed inside
+# synchronized output, so four repaints a second never clear or redraw the
+# whole frame.
+DEFAULT_REFRESH_S = 0.5
 
 def f(v: str) -> float:
     try:
@@ -288,16 +287,28 @@ class Monitor:
                 return h
         return {}
 
+    def _last_good(self, status: str) -> tuple[dict, list[dict], float, str]:
+        """Hold the last verified frame through a transient file miss.
+
+        pick_terminal/stat can fail for one poll while a terminal or the EA
+        is rewriting a file.  Returning an empty frame made the monitor
+        flash the identity-error screen and jump back - the flicker.  A
+        real login mismatch still fails the identity check below.
+        """
+        if self.last_head and self.identity_status(self.last_head) == "verified":
+            return self.last_head, self._rows or [], self.prev_mtime, "verified"
+        return {}, [], 0.0, status
+
     def load(self) -> tuple[dict, list[dict], float, str]:
         login = self.acc_env().get("login", "")
         term = self._term_for(login)
         if not term:
-            return {}, [], 0.0, "unverified"
+            return self._last_good("unverified")
         path = term["trades_path"]
         try:
             st = path.stat()
         except OSError:
-            return {}, [], 0.0, "unverified"
+            return self._last_good("unverified")
         mtime = st.st_mtime
         stamp = (st.st_mtime_ns, st.st_size)
         # A login switch just happened: the terminal's header changed to the

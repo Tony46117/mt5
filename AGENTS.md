@@ -83,7 +83,7 @@ Two coding agents are editing this working tree at the same time
 - `ci_smoke.py` needed one additive line for the same reason: its HTTP
   helper now sends `X-API-Token` when `MT5_API_TOKEN` is exported, so a
   token-gated shell can still run the page/API smoke checks.
-git token is = '<REDACTED-PAT>' /never commit it
+git token: never commit it - keep it in a gitignored file (keys.txt) or $GIT_TOKEN.
 
 ## Scheduled-trade lot/time audit (2026-11-10, Freebuff)
 
@@ -132,3 +132,46 @@ git token is = '<REDACTED-PAT>' /never commit it
   423 ms after its deadline (broker OrderSend; our bookkeeping is 0.55 ms
   and the EA round trip 1.2 ms), closer command written 0 ms late and flat
   259 ms later.
+
+## Simultaneous close on both terminals (2026-11-14, Freebuff)
+
+- `executor.SendCommand.dispatch()` writes an EA command and returns without
+  waiting for the ack; the EA drains every `exec_in.*.txt` in one pass, so the
+  command is flighted when the file lands.
+- `close.close_all_now()` dispatches CLOSEALL to every terminal in the same
+  tick (one thread each, no ack wait); `/api/close-all` now answers on
+  dispatch, with the existing per-account `_close_verify_worker` proving the
+  book flat off the request path.  Before this, the red CLOSE bar returned on
+  the ack, so the slowest broker reply decided when the request came back and
+  the two books visibly closed in turn.
+## Take-profit button (2026-11-26, Freebuff)
+
+- New green **TP** button beside STOP in each account header opens the
+  take-profit mirror of the STOP section: one target per pair (exact price
+  or pips from the closing price) written onto every open position in one
+  `TPPOS` batch, stops untouched.
+- Additive only: `takeprofit.py` (new), `SpotDump.mq5` TPPOS handler +
+  version 1.83, `/api/tps` and the `takeprofit` import in `app.py`, the
+  `.btn.tp` style + TP modal JS + header button in `front.py`, and a
+  `takeprofit_defaults()` check in `ci_smoke.py`.  No existing STOP, news
+  or mobile-dock hunk was edited.  Terminals need a recompiled EA (v1.83)
+  before the button's real send can succeed; the endpoint reports
+  "terminal EA predates TPPOS" until then.
+- `keys.txt` is gitignored now and the git-token line in this file was
+  replaced with a pointer (never commit it).  That token is still in commit
+  `b8269cf` history - rotate it.
+
+## TP/STOP on resting orders (2026-11-26, Freebuff)
+
+- STOP and TP now also cover the account's resting stop/limit orders
+  (`orders.csv`), not just open positions: each order takes the same per-pair
+  level, resolved against its own ORDER price, and is sent as the EA's
+  existing `MODIFY` (`sl=0` or `tp=0` keeps that side untouched).  No EA
+  change - `MODIFY` has shipped since v1.78.
+- Additive edits to `front.py` (opencode's file): `stopGroups()` merges
+  `pendings` into the per-pair groups, plus count/chips/labels/tooltips in
+  the STOP and TP modals.  No mobile-dock, chart or STOP/TP send logic was
+  rewritten; the existing position path is unchanged.
+- `stopsl.py` / `takeprofit.py` add a `kind` field (`position` / `pending`)
+  to plan rows and `pending_orders` to the response; `ci_smoke.py` fixtures
+  gained a resting BUY LIMIT + SELL STOP case in both checks.

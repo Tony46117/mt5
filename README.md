@@ -108,7 +108,7 @@ shortcut (`setup`, `run`, `stop`, `docker`, `logs`, `shell`, `down`,
 
 | Component       | Role |
 |-----------------|------|
-| `SpotDump.mq5`  | MQL5 Expert Advisor attached to each terminal's chart. Writes the market feed, account header and the full broker symbol catalogue (`symbols.csv`) to `MQL5/Files`, consumes order commands (`OPEN`, `PENDING`, `STOPEXE`/`STOPEXESL`, `MODIFY`, `SLPOS`, `CLOSE`, `CLOSEALL`, `PING`, `PROBE`) from `exec_in.<id>.txt` - every pending file it finds each tick, pointer file first - and appends results to `exec_out.csv`. |
+| `SpotDump.mq5`  | MQL5 Expert Advisor attached to each terminal's chart. Writes the market feed, account header and the full broker symbol catalogue (`symbols.csv`) to `MQL5/Files`, consumes order commands (`OPEN`, `PENDING`, `STOPEXE`/`STOPEXESL`, `MODIFY`, `SLPOS`, `TPPOS`, `CLOSE`, `CLOSEALL`, `PING`, `PROBE`) from `exec_in.<id>.txt` - every pending file it finds each tick, pointer file first - and appends results to `exec_out.csv`. |
 | `spot.py`       | Terminal lifecycle (launch, stop, restart, minimal one-chart boot), start-config generation and credential scrubbing, feed readers. |
 | `bridge.py`     | Supervisor screen. Concurrent boot of both terminals, feed/watchdog auto-heal, hot account switching, antidetect scrubbing. |
 | `executor.py`   | The only way Python trades. `SendCommand` file protocol, batched concurrent orders, `FutureTradeScheduler` with CAS claims, fire-latency control, 500 ms retries. |
@@ -116,7 +116,8 @@ shortcut (`setup`, `run`, `stop`, `docker`, `logs`, `shell`, `down`,
 | `factory.py`    | ForexFactory calendar fetch, Natural Earth geometry and the browser Factory HUD data (globe dots, borders, country centres). `app.py` imports it for `/factory`, `/api/factory/*` and the news map; the standalone tkinter HUD is optional. |
 | `marketexe.py`  | Concurrent market-order waves and full-margin auto-sizing. The news trader uses it to open one direction per account (fixed count, or the whole free margin split across up to five step-aligned positions plus smaller top-ups that spend any leftover in the same batch), with no pending stops or limits. |
 | `close.py`      | Database-free concurrent close of all positions (one atomic `CLOSEALL` per terminal). |
-| `stopsl.py`     | The panel's STOP button: one level per pair (an exact price in the quote's own digits, or pips from the live price) written onto every open position of the account in a single `SLPOS` batch. Wrong-side levels are refused rather than flipped; levels inside the broker's stops/freeze distance are widened to it and reported. |
+| `stopsl.py`     | The panel's STOP button: one level per pair (an exact price in the quote's own digits, or pips from the live price) written onto every open position of the account in a single `SLPOS` batch, and onto every resting stop/limit order of that pair in the same batch through `MODIFY` (measured from the order's own price). Wrong-side levels are refused rather than flipped; levels inside the broker's stops/freeze distance are widened to it and reported. |
+| `takeprofit.py` | The panel's green TP button: mirror of STOP, one target per pair (an exact price in the quote's own digits, or pips from the closing price) written onto every open position of the account in a single `TPPOS` batch and onto every resting stop/limit order of that pair through `MODIFY`, leaving each stop untouched. Wrong-side targets are refused rather than flipped; levels inside the broker's stops/freeze distance are widened to it and reported. |
 | `monitor.py`    | Dual-account live dashboard: open positions only, strict identity checks, no event log. |
 | `session.py`    | Obfuscated credential store (`session.json`), stat-validated on every read so account changes propagate live across all processes. |
 | `config.py`     | Paths, tunables and the access-point registry (`access_points.env` + `MT5_AP_*` env + the auto-learned `access_points.json`). It also reads the saved-account book (`known_accounts.json`) so a newly added account's trade server is discovered on the next login, and resolves FxPro cluster names (`FxPro-MT5*`, `FxPro.Global-MT5*`) through their gateway. |
@@ -366,20 +367,34 @@ paths and file ownership stay consistent.
   case-sensitively, so brokers whose symbols are not upper-case
   (`Boom 1000 Index`) work as typed.
 - **STOP** (in each account header, beside RESTART) opens a section that
-  lists the account's open positions grouped by pair. Each pair takes its
-  own level: an **exact price** typed in the quote's own digits (XAUUSD
-  `4050`, USDJPY `156.250`), which lands the same absolute stop on every
-  position of that pair, or **pips from the current price** (a BUY is
-  stopped that many pips below the live bid, a SELL that many above the
-  live ask). **STOP ALL** sends one request; the server writes one
-  `SLPOS` per open position in one batch, so a book spread over several
-  pairs is re-stopped in a single terminal drain. A level on the wrong
-  side of the live price is rejected per position (never flipped into a
-  stop one point from the market), and a level inside the broker's
-  stops/freeze distance is widened to that minimum and shown as such.
-  The preview calls the same endpoint with `dry_run`, so the levels on
-  screen are the levels that will be sent. The EA must be v1.82+ (rebuild
-  `SpotDump.mq5` and restart the terminal) to accept `SLPOS`.
+  lists the account's open positions and resting stop/limit orders
+  grouped by pair. Each pair takes its own level: an **exact price**
+  typed in the quote's own digits (XAUUSD `4050`, USDJPY `156.250`),
+  which lands the same absolute stop on every position of that pair, or
+  **pips from the current price** (a BUY is stopped that many pips below
+  the live bid, a SELL that many above the live ask; on a resting order
+  the distance runs from the order's own price, which is what the broker
+  validates against). **STOP ALL** sends one request; the server writes
+  one `SLPOS` per open position and one `MODIFY` per resting order in one
+  batch, so a book spread over several pairs is re-stopped in a single
+  terminal drain. A level on the wrong side of the live price (or of an
+  order's price) is rejected per item (never flipped into a stop one
+  point from the market), and a level inside the broker's stops/freeze
+  distance is widened to that minimum and shown as such. The preview
+  calls the same endpoint with `dry_run`, so the levels on screen are the
+  levels that will be sent. The EA must be v1.82+ for `SLPOS` (and v1.78+
+  for the `MODIFY` that re-stops orders) - rebuild `SpotDump.mq5` and
+  restart the terminal.
+- **TP** (the green button beside STOP) is the same section for take
+  profit: one target per pair, either an exact price or pips from the
+  closing price (a BUY targets that many pips above the live bid, a SELL
+  that many below the live ask; on a resting order the distance runs from
+  the order's own price). **TP ALL** writes one `TPPOS` per open position
+  plus one `MODIFY` per resting order in one batch and leaves every stop
+  untouched. A target on the wrong side of the live price (or of an
+  order's price) is rejected per item, and one inside the broker's
+  stops/freeze distance is widened and shown as such. The EA must be
+  v1.83+ to accept `TPPOS`.
 - **NEWS** (the wider button beside ORDER / SCHEDULE / STOPEXE) slides
   through the next week of releases from the same ForexFactory calendar
   the Factory page uses (`/api/news/events`). It shows high impact only

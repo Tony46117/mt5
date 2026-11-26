@@ -284,6 +284,17 @@ a{color:var(--blue);text-decoration:none}
 .btn.stop:hover{background:linear-gradient(160deg,#fbbf24,#c2610c);color:#1a0f00;
   box-shadow:0 0 20px rgba(251,191,36,.45)}
 .btn.stop:hover::before{background:#0f5c2f}
+/* Green TP: the take-profit twin of the orange STOP, same solid header
+   treatment so the two level buttons read as a pair at a glance */
+.btn.tp{display:inline-flex;align-items:center;gap:6px;
+  background:linear-gradient(160deg,#34d399,#047857);color:#04160d;
+  box-shadow:0 0 14px rgba(52,211,153,.28)}
+.btn.tp::before{content:"";flex:0 0 auto;width:7px;height:7px;
+  border-radius:50%;background:#0b3b1e;
+  box-shadow:0 0 7px rgba(11,59,30,.9);animation:pulse 2.4s infinite}
+.btn.tp:hover{background:linear-gradient(160deg,#6ee7b7,#059669);color:#04160d;
+  box-shadow:0 0 20px rgba(110,231,183,.45)}
+.btn.tp:hover::before{background:#0f5c2f}
 .tradebtns{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .tbtn{padding:13px 0;font-size:16px;font-weight:700;letter-spacing:2.5px;color:#fff;
   cursor:pointer;border:0;border-radius:0px;transition:all .15s}
@@ -947,6 +958,33 @@ function fmt(v,d){if(v===null||v===undefined||isNaN(v))return '-';
 function signed(v,d){if(v===null||v===undefined||isNaN(v))return '-';
  return (v>0?'+':'')+fmt(v,d)}
 function cls(v){return v>0?'up':(v<0?'down':'mut')}
+/* ---------- gold identity + execution universe ------------------------
+   XAUEUR / XAUGBP / GOLDEURO are gold priced in another currency, not a
+   substitute for XAUUSD.  They must never be offered for execution or
+   picked as the default gold; the USD gold book always sorts first. */
+function goldKey(s){return String(s==null?'':s).toUpperCase().replace(/[^A-Z0-9]/g,'')}
+function isGoldFamily(s){const k=goldKey(s);return k.indexOf('XAU')===0||k.indexOf('GOLD')===0}
+function isUsdGold(s){
+ const k=goldKey(s);
+ if(k.indexOf('XAUUSD')===0||k==='XAU')return true;
+ if(k.indexOf('GOLD')===0){
+  const rest=k.slice(4);
+  return !/^(EUR|GBP|JPY|CHF|AUD|NZD|CAD|CNH|CNY|ZAR|MXN|TRY|SEK|NOK|DKK)/.test(rest)}
+ return false}
+function isCrossGold(s){return isGoldFamily(s)&&!isUsdGold(s)}
+function goldRank(s){
+ const k=goldKey(s);
+ if(!isGoldFamily(k))return 50;
+ if(isCrossGold(k))return 40;
+ if(k==='XAUUSD'||k==='XAU'||k==='GOLD'||k==='GOLDOZ')return 0;
+ return 1}
+function execSymbols(list){
+ const rows=[];
+ (list||[]).forEach(function(s,i){
+  s=String(s==null?'':s);
+  if(s&&!isCrossGold(s))rows.push({s:s,i:i,r:goldRank(s)})});
+ rows.sort(function(a,b){return (a.r-b.r)||(a.i-b.i)});
+ return rows.map(function(x){return x.s})}
 async function api(path,opts){
  opts=opts||{};
  /* polls get a deadline: a stalled tunnel request must not stay pending
@@ -1268,8 +1306,7 @@ async function saveScheduleEdit(sid,n){if(SCHED_SAVING)return;SCHED_SAVING=true;
    the modal HTML was built - so modalBg never got .open and the button did
    nothing at all. */
 function fillSpSymbols(){
-  /* fetch spot symbols for the pair dropdown */
-  api('/api/spots').then(j=>{const spots=j.spots||{};const keys=Object.keys(spots);
+  /* fetch spot symbols for the pair dropdown */   api('/api/spots').then(j=>{const spots=j.spots||{};const keys=execSymbols(Object.keys(spots));
    const sel=$id('sp'+(MODAL_ACC||1));if(!sel)return;
    /* rebuild from scratch: appending to the existing options duplicated
       the whole list every time the modal was reopened */
@@ -1452,10 +1489,22 @@ function renderKpis(S){
   {k:'T1 FEED',v:t1.running?fmt(t1.age,1)+'s':'DOWN',c:t1.running?'up':'down',sub:'terminal 1'},
   {k:'T2 FEED',v:t2.running?fmt(t2.age,1)+'s':'DOWN',c:t2.running?'up':'down',sub:'terminal 2'},
  ];
- $id('kpiGrid').innerHTML=cards.map(c=>
-  '<div class="kpi"><div class="k">'+c.k+'</div>'+
-  '<div class="v '+(c.c||'')+'">'+c.v+'</div>'+
-  '<div class="sub">'+(c.sub||'')+'</div></div>').join('');
+ /* Build the grid once, then only rewrite the numbers that moved.  The
+    old code replaced all eight cards every second, which flashed the whole
+    strip even when nothing had changed. */
+ const box=$id('kpiGrid');if(!box)return;
+ if(!box._built){
+  box.innerHTML=cards.map(function(c,i){
+   return '<div class="kpi"><div class="k">'+c.k+'</div>'+
+    '<div class="v" id="kpiV'+i+'">-</div>'+
+    '<div class="sub" id="kpiS'+i+'">'+(c.sub||'')+'</div></div>'}).join('');
+  box._built=true}
+ cards.forEach(function(c,i){
+  const v=$id('kpiV'+i);
+  if(v){if(v.textContent!==c.v)v.textContent=c.v;
+   const cn='v '+(c.c||'');if(v.className!==cn)v.className=cn}
+  const s=$id('kpiS'+i);
+  if(s&&s.textContent!==(c.sub||''))s.textContent=c.sub||''});
 }
 function sysBody(s){
  const row=(n)=>{const a=s.accounts[n]||{};const live=a.live;
@@ -1539,7 +1588,11 @@ function pairs(p){p=p||{};const keys=Object.keys(p);
   '<div class="bar"><i style="width:'+(100*p[k]/max).toFixed(1)+'%"></i></div>'+
   '<span class="num mono mut" style="text-align:right">'+p[k]+'</span></div>').join('')}
 function render(){if(!S)return;
-  for(const n of ['1','2'])$id('acc'+n).innerHTML=card(n);
+  /* Paint a card only when its HTML actually changed: rebuilding both
+     account cards (SVG equity curve included) on every 1 s poll flashed
+     the whole dashboard even when no number had moved. */
+  for(const n of ['1','2']){const h=card(n),el=$id('acc'+n);
+   if(el&&el._cardSig!==h){el._cardSig=h;el.innerHTML=h}}
   renderKpis(S);
   const sys=S.system||{};liveLink(sys);}
 let REFRESHING=false;
@@ -1748,7 +1801,9 @@ function buildPanel(n){
   '<span class="sub" id="broker'+n+'">-</span>'+
   '<span class="sub"><button class="btn mini danger" onclick="restartTerm('+n+')">RESTART</button></span>'+
   '<span class="sub"><button class="btn mini stop" id="stopBtn'+n+'" onclick="openStopModal('+n+')"'+
-  ' title="move the stop loss on EVERY open position of this account - one level per pair, all at once">STOP</button></span>'+
+  ' title="move the stop loss on EVERY open position and resting stop/limit order of this account - one level per pair, all at once">STOP</button></span>'+
+  '<span class="sub"><button class="btn mini tp" id="tpBtn'+n+'" onclick="openTpModal('+n+')"'+
+  ' title="move the take profit on EVERY open position and resting stop/limit order of this account - one level per pair, all at once">TP</button></span>'+
   '<span class="spacer"></span><span class="sub mono" id="cur'+n+'"></span>'+
   (String(n)==='1'?'':'<button class="btn close-top danger" id="closeTopBtn'+n+'" onclick="closeAll('+n+',this)"'+
   ' title="close every position on account '+n+'">✕ CLOSE</button>')+'</div>'+
@@ -1842,22 +1897,30 @@ function buildPanel(n){
   'style="color:var(--blue)">Scheduled Trades</a> page for the list & fired log</div>'}
 function kv(k,ref){return '<div><div class="k">'+k+'</div><div class="v sm" id="'+ref.split(':')[1]+'">-</div></div>'}
 function buildGoldChips(){
- /* rebuild gold variant chips from live feed on each refresh */
- const spots=(((P||{}).accounts||{})['1']||{}).spreads||{};
- const goldVariants=['XAUUSD','XAUUSDc','XAUUSD247','XAUUSD247T','XAUUSD.raw','XAUUSD.Z'];
+ /* USD gold only, straight from the live feed, rebuilt only when the SET of
+    quoteable names changes (the old code re-created every button on every
+    600 ms poll - pure DOM churn under the operator's finger). */
+ const spots=(P&&P.spots)||{};
  for(const n of ['1','2']){
   const box=$id('goldchips'+n);
   if(!box)continue;
-  const available=goldVariants.filter(v=>v in spots);
-  if(!available.length){box.innerHTML='<span class="mut" style="font-size:11px">no gold quotes live</span>';continue}
-  box.innerHTML='';
-  available.forEach(v=>{
-   const b=document.createElement('button');
-   b.className='lchip'+(v==='XAUUSD'?' on':'');
-   b.innerHTML='<span class="mono">'+v+'</span>';
-   b.onclick=function(){setSym(n,v)};
-   box.appendChild(b);
-  });
+  const available=execSymbols(Object.keys(spots).filter(isUsdGold));
+  const sig=available.join('|');
+  if(box._goldSig!==sig){
+   box._goldSig=sig;
+   if(!available.length){box.innerHTML='<span class="mut" style="font-size:11px">no XAUUSD quote live</span>';continue}
+   box.innerHTML='';
+   available.forEach(v=>{
+    const b=document.createElement('button');
+    b.type='button';b.className='lchip';
+    b.innerHTML='<span class="mono">'+esc(v)+'</span>';
+    b.onclick=function(){setSym(n,v)};
+    box.appendChild(b);
+   });
+  }
+  const cur=($id('sym'+n)||{}).value||'';
+  for(const b of box.querySelectorAll('.lchip'))
+   b.className='lchip'+(b.textContent===cur?' on':'');
  }
 }
 function fillSymbols(){
@@ -1868,10 +1931,9 @@ function fillSymbols(){
     catalogue is only used while nothing is quoting. */
  const acc1=(((P||{}).accounts||{})['1']||{});
  const quoted=Object.keys((P||{}).spots||{});
- const keys=quoted.length?quoted:Object.keys(acc1.spreads||{});
- const gold=keys.filter(function(k){
-   return String(k).toUpperCase().indexOf('XAU')===0})
-  .sort(function(x,y){return String(x).length-String(y).length})[0]||'';
+ /* USD gold first, cross-currency gold (XAUEUR...) never offered */
+ const keys=execSymbols(quoted.length?quoted:Object.keys(acc1.spreads||{}));
+ const gold=keys.filter(isUsdGold)[0]||'';
  /* Rebuild only when the symbol list itself changed.  This ran on every
     600 ms poll and re-created ~90 <option>s in each picker, which threw
     away the open dropdown under the operator's finger. */
@@ -1967,11 +2029,27 @@ async function closeAllBoth(el){
    refused - never flipped - and a level inside the broker's minimum
    distance is widened to it and reported as such. */
 let STOPM={acc:1,syms:[],busy:false,timer:null,ts:0};
+/* only the four stop/limit types can be re-leveled (a stop-limit order
+   needs its own stoplimit price to modify, so it is left alone) */
+function pendSide(t){t=String(t||'').toUpperCase();
+ return (t==='BUY LIMIT'||t==='BUY STOP')?'BUY':
+  ((t==='SELL LIMIT'||t==='SELL STOP')?'SELL':'')}
+/* pips are measured from the live price on an open position, and from the
+   order's own price on a resting stop/limit order (that is where it fills
+   and what the broker validates its levels against) */
+function pipLabel(s){return s.pend?(s.pos?'PIPS FROM LIVE/ORDER':'PIPS FROM ORDER'):'PIPS FROM LIVE'}
+/* positions AND resting stop/limit orders grouped by pair: STOP/TP write
+   one level per pair to every open position and every order of that pair */
 function stopGroups(n){
- const ps=(((P||{}).accounts||{})[n]||{}).positions||[];
+ const a=((P||{}).accounts||{})[n]||{};
  const g={};
- for(const p of ps){const s=String(p.symbol||'');
-  (g[s]=g[s]||[]).push(p)}
+ for(const p of (a.positions||[])){const s=String(p.symbol||'');
+  (g[s]=g[s]||[]).push({symbol:s,side:String(p.side||'').toUpperCase(),
+   sl:p.sl,tp:p.tp,kind:'position'})}
+ for(const o of (a.pendings||[])){const sd=pendSide(o.type);if(!sd)continue;
+  const s=String(o.symbol||'');
+  (g[s]=g[s]||[]).push({symbol:s,side:sd,
+   sl:o.sl,tp:o.tp,kind:'pending',type:String(o.type||'')})}
  return g}
 function stopQuote(sym){const r=spotRow(sym);if(!r)return null;
  return {bid:String(r[0]),ask:String(r[1]||r[0])}}
@@ -1986,7 +2064,9 @@ function stopBuild(n){
    const side=(x)=>rows.filter(p=>String(p.side).toUpperCase()===x).length;
    const sls=[...new Set(rows.map(p=>String(p.sl==null?'':p.sl).trim())
     .filter(v=>v!==''&&+v>0))];
-   return {symbol:sym,count:rows.length,buy:side('BUY'),sell:side('SELL'),
+   const pos=rows.filter(p=>p.kind!=='pending').length;
+   return {symbol:sym,count:rows.length,pos:pos,pend:rows.length-pos,
+    buy:side('BUY'),sell:side('SELL'),
     slNow:sls.length===1?sls[0]:(sls.length?'mixed':'-'),
     mode:'pips',pips:10,whole:'',frac:''}})}
  return STOPM.syms.length}
@@ -1994,7 +2074,7 @@ function stopInputHTML(n,i){const s=STOPM.syms[i];if(!s)return '';
  if(s.mode==='pips')
   return '<div class="stopinput">'+
    '<input type="number" id="stopPips'+n+'_'+i+'" step="0.1" min="0.1" value="'+s.pips+'" oninput="stopPipsIn('+n+','+i+',this.value)">'+
-   '<span class="u">PIPS FROM LIVE</span>'+
+   '<span class="u">'+pipLabel(s)+'</span>'+
    [5,10,20,50].map(v=>'<button class="lchip'+(+s.pips===v?' on':'')+'"'+
     ' onclick="stopSetPips('+n+','+i+','+v+')">'+v+'</button>').join('')+
    '</div>';
@@ -2008,18 +2088,19 @@ function stopModalHTML(n){
  if(!STOPM.syms.length)
   return '<div class="modal-head"><h3>STOP · account '+n+'</h3>'+
    '<button class="closex" onclick="closeModal()">×</button></div>'+
-   '<div class="stopempty">no open positions on account '+n+' - there is nothing to stop</div>'+
-   '<div class="secthint">STOP moves the stop loss of EXISTING positions; open a trade first</div>';
+   '<div class="stopempty">no open positions or pending orders on account '+n+' - there is nothing to stop</div>'+
+   '<div class="secthint">STOP moves the stop loss of EXISTING positions and resting stop/limit orders; open or place a trade first</div>';
  const total=STOPM.syms.reduce((a,s)=>a+s.count,0);
  return '<div class="modal-head"><h3>STOP · account '+n+'</h3>'+
   '<button class="closex" onclick="closeModal()">×</button></div>'+
-  '<div class="secthint">one level per pair · written to every open position of that pair at once ('+total+' position'+(total===1?'':'s')+' on this account)</div>'+
+  '<div class="secthint">one level per pair · written to every open position and resting stop/limit order of that pair at once ('+total+' item'+(total===1?'':'s')+' on this account) · pips run from the live price on positions and from the order price on resting orders</div>'+
   STOPM.syms.map((s,i)=>{
    const q=stopQuote(s.symbol);
    return '<div class="stopgrp">'+
     '<div class="stopgrp-head">'+
      '<span class="sym">'+esc(s.symbol)+'</span>'+
-     '<span class="chip">'+s.count+' POS</span>'+
+     (s.pos?'<span class="chip">'+s.pos+' POS</span>':'')+
+     (s.pend?'<span class="chip">'+s.pend+' PEND</span>':'')+
      (s.buy?'<span class="chip">'+s.buy+' BUY</span>':'')+
      (s.sell?'<span class="chip">'+s.sell+' SELL</span>':'')+
      '<span class="chip">SL NOW <b>'+esc(s.slNow)+'</b></span>'+
@@ -2035,7 +2116,7 @@ function stopModalHTML(n){
     '</div>'+
     '<div class="stopnow" id="stopPrev'+n+'_'+i+'">…</div></div>';}).join('')+
   '<div style="margin-top:14px;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap">'+
-   '<button class="btn order-mini" id="stopApply'+n+'" onclick="stopApply('+n+')">STOP ALL '+total+' POSITION'+(total===1?'':'S')+'</button>'+
+   '<button class="btn order-mini" id="stopApply'+n+'" onclick="stopApply('+n+')">STOP ALL '+total+' LEVEL'+(total===1?'':'S')+'</button>'+
    '<span class="feedback" style="margin:0" id="stopFb'+n+'">nothing is sent until you press STOP ALL</span>'+
   '</div>'}
 function openStopModal(n){
@@ -2089,7 +2170,7 @@ function stopPaintPlan(n,j){
   const s=STOPM.syms[i],el=$id('stopPrev'+n+'_'+i);if(!el)continue;
   const up=s.symbol.toUpperCase();
   const mine=plan.filter(p=>String(p.symbol).toUpperCase()===up);
-  if(!mine.length){el.innerHTML='<span class="mut">no open position on this pair right now</span>';continue}
+  if(!mine.length){el.innerHTML='<span class="mut">nothing open or resting on this pair right now</span>';continue}
   let out='';
   for(const side of ['BUY','SELL']){
    const rows=mine.filter(p=>String(p.side).toUpperCase()===side&&p.ok);
@@ -2098,6 +2179,8 @@ function stopPaintPlan(n,j){
    out+='<span class="side '+side+'">'+side+'</span> <span class="mono">'+
     rows.length+' × '+(lv==null?'-':fmt(lv,dp))+'</span>'+
     (pp==null?'':' <span class="mut">('+fmt(pp,1)+' pips)</span>')+' · '}
+  const rest=mine.filter(p=>p.ok&&p.kind==='pending').length;
+  if(rest)out+='<span class="mut">'+rest+' resting order'+(rest===1?'':'s')+'</span> · ';
   const bad=mine.filter(p=>!p.ok);
   if(bad.length)out+='<span class="down">'+bad.length+' rejected: '+
    esc(bad[0].error||'rejected')+'</span>';
@@ -2131,13 +2214,181 @@ async function stopApply(n){
  catch(e){if(fb){fb.className='feedback err';fb.textContent='REJECTED: '+e.message}
   toast('STOP: '+e.message,false)}
  finally{STOPM.busy=false;if(b)b.disabled=false}}
+/* ---------- green TP: take profit on every open position ----------
+   Mirror of the STOP section: one target per pair, written onto every
+   open position of that pair in one TPPOS batch, leaving each stop
+   untouched.  PIPS is a distance from the closing price (BUY above the
+   live bid, SELL below the live ask) and EXACT PRICE is absolute in the
+   quote's own digits.  A target on the wrong side of the live price is
+   refused, never flipped; one inside the broker's minimum distance is
+   widened and reported. */
+let TPM={acc:1,syms:[],busy:false,timer:null,ts:0};
+function tpBuild(n){
+ const g=stopGroups(n);
+ TPM={acc:+n,busy:false,timer:null,ts:0,
+  syms:Object.keys(g).sort().map(sym=>{
+   const rows=g[sym];
+   const side=(x)=>rows.filter(p=>String(p.side).toUpperCase()===x).length;
+   const tps=[...new Set(rows.map(p=>String(p.tp==null?'':p.tp).trim())
+    .filter(v=>v!==''&&+v>0))];
+   const pos=rows.filter(p=>p.kind!=='pending').length;
+   return {symbol:sym,count:rows.length,pos:pos,pend:rows.length-pos,
+    buy:side('BUY'),sell:side('SELL'),
+    tpNow:tps.length===1?tps[0]:(tps.length?'mixed':'-'),
+    mode:'pips',pips:10,whole:'',frac:''}})}
+ return TPM.syms.length}
+function tpInputHTML(n,i){const s=TPM.syms[i];if(!s)return '';
+ if(s.mode==='pips')
+  return '<div class="stopinput">'+
+   '<input type="number" id="tpPips'+n+'_'+i+'" step="0.1" min="0.1" value="'+s.pips+'" oninput="tpPipsIn('+n+','+i+',this.value)">'+
+   '<span class="u">'+pipLabel(s)+'</span>'+
+   [5,10,20,50].map(v=>'<button class="lchip'+(+s.pips===v?' on':'')+'"'+
+    ' onclick="tpSetPips('+n+','+i+','+v+')">'+v+'</button>').join('')+
+   '</div>';
+ const q=stopQuote(s.symbol);
+ return '<div class="stopinput">'+
+  '<input type="number" id="tpWhole'+n+'_'+i+'" step="1" min="0" inputmode="numeric" placeholder="'+(q?esc(q.bid):'4050')+'" value="'+esc(s.whole)+'" oninput="tpWholeIn('+n+','+i+',this.value)">'+
+  '<span class="u">.</span>'+
+  '<input type="text" id="tpFrac'+n+'_'+i+'" inputmode="numeric" autocomplete="off" placeholder="digits" value="'+esc(s.frac)+'" oninput="tpFracIn('+n+','+i+',this.value)">'+
+  '<span class="u">EXACT PRICE</span></div>'}
+function tpModalHTML(n){
+ if(!TPM.syms.length)
+  return '<div class="modal-head"><h3>TAKE PROFIT · account '+n+'</h3>'+
+   '<button class="closex" onclick="closeModal()">×</button></div>'+
+   '<div class="stopempty">no open positions or pending orders on account '+n+' - there is nothing to target</div>'+
+   '<div class="secthint">TP moves the take profit of EXISTING positions and resting stop/limit orders; open or place a trade first</div>';
+ const total=TPM.syms.reduce((a,s)=>a+s.count,0);
+ return '<div class="modal-head"><h3>TAKE PROFIT · account '+n+'</h3>'+
+  '<button class="closex" onclick="closeModal()">×</button></div>'+
+  '<div class="secthint">one target per pair · written to every open position and resting stop/limit order of that pair at once ('+total+' item'+(total===1?'':'s')+') · stops are left untouched · pips run from the live price on positions and from the order price on resting orders</div>'+
+  TPM.syms.map((s,i)=>{
+   const q=stopQuote(s.symbol);
+   return '<div class="stopgrp">'+
+    '<div class="stopgrp-head">'+
+     '<span class="sym">'+esc(s.symbol)+'</span>'+
+     (s.pos?'<span class="chip">'+s.pos+' POS</span>':'')+
+     (s.pend?'<span class="chip">'+s.pend+' PEND</span>':'')+
+     (s.buy?'<span class="chip">'+s.buy+' BUY</span>':'')+
+     (s.sell?'<span class="chip">'+s.sell+' SELL</span>':'')+
+     '<span class="chip">TP NOW <b>'+esc(s.tpNow)+'</b></span>'+
+     '<span class="spacer"></span>'+
+     '<span class="mut mono">'+(q?'bid '+esc(q.bid)+' · ask '+esc(q.ask):'no live quote')+'</span>'+
+    '</div>'+
+    '<div class="stopbody">'+
+     '<div class="stopmode">'+
+      '<button class="lchip'+(s.mode==='pips'?' on':'')+'" id="tpMp'+n+'_'+i+'" onclick="tpMode('+n+','+i+',0)">PIPS</button>'+
+      '<button class="lchip'+(s.mode==='price'?' on':'')+'" id="tpMx'+n+'_'+i+'" onclick="tpMode('+n+','+i+',1)">EXACT PRICE</button>'+
+     '</div>'+
+     '<div id="tpInp'+n+'_'+i+'">'+tpInputHTML(n,i)+'</div>'+
+    '</div>'+
+    '<div class="stopnow" id="tpPrev'+n+'_'+i+'">…</div></div>';}).join('')+
+  '<div style="margin-top:14px;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap">'+
+   '<button class="btn order-mini" id="tpApply'+n+'" onclick="tpApply('+n+')">TP ALL '+total+' LEVEL'+(total===1?'':'S')+'</button>'+
+   '<span class="feedback" style="margin:0" id="tpFb'+n+'">nothing is sent until you press TP ALL</span>'+
+  '</div>'}
+function openTpModal(n){
+ MODAL_ACC=+n;tpBuild(n);
+ $id('modalBody').innerHTML=tpModalHTML(n);
+ $id('modalBg').classList.add('open');
+ tpPreview(n,true)}
+function tpMode(n,i,mode){
+ const s=TPM.syms[i];if(!s)return;
+ const want=mode?'price':'pips';
+ if(s.mode===want)return;
+ s.mode=want;
+ if(want==='price'&&String(s.whole).trim()===''){
+  const q=stopQuote(s.symbol);
+  if(q){const p=splitLevel(q.bid);s.whole=p[0];s.frac=p[1]}}
+ const mp=$id('tpMp'+n+'_'+i),mx=$id('tpMx'+n+'_'+i);
+ if(mp)mp.className='lchip'+(want==='pips'?' on':'');
+ if(mx)mx.className='lchip'+(want==='price'?' on':'');
+ const box=$id('tpInp'+n+'_'+i);if(box)box.innerHTML=tpInputHTML(n,i);
+ tpPreview(n,true)}
+function tpPipsIn(n,i,v){const s=TPM.syms[i];if(s){s.pips=v;tpDirty(n)}}
+function tpSetPips(n,i,v){const s=TPM.syms[i];if(!s)return;s.pips=v;
+ const el=$id('tpPips'+n+'_'+i);if(el)el.value=v;
+ for(const c of document.querySelectorAll('#tpInp'+n+'_'+i+' .lchip'))
+  c.className='lchip'+(+c.textContent===+v?' on':'');
+ tpPreview(n,true)}
+function tpWholeIn(n,i,v){const s=TPM.syms[i];if(s){s.whole=String(v||'');tpDirty(n)}}
+function tpFracIn(n,i,v){const s=TPM.syms[i];if(s){s.frac=String(v||'').trim();tpDirty(n)}}
+function tpDirty(n){if(TPM.timer)clearTimeout(TPM.timer);
+ TPM.timer=setTimeout(function(){tpPreview(n)},400)}
+/* target levels -> the {symbol:{mode,value}} map /api/tps takes; a
+   missing or non-positive entry is an error for that pair, never a
+   silent skip */
+function tpSpecs(n){
+ const out={};
+ for(const s of TPM.syms){
+  if(s.mode==='pips'){
+   const v=parseFloat(s.pips);
+   if(!(v>0))return {specs:out,error:'pips must be greater than 0 on '+s.symbol};
+   out[s.symbol]={mode:'pips',value:v};
+  }else{
+   const w=String(s.whole).trim(),f=String(s.frac).trim();
+   if(w==='')return {specs:out,error:'enter a target price for '+s.symbol};
+   const v=parseFloat(w+(f!==''?'.'+f:''));
+   if(!(v>0))return {specs:out,error:'bad target price for '+s.symbol};
+   out[s.symbol]={mode:'price',value:v}}
+ }
+ return {specs:out,error:''}}
+function tpPaintPlan(n,j){
+ const plan=j.plan||[];
+ for(let i=0;i<TPM.syms.length;i++){
+  const s=TPM.syms[i],el=$id('tpPrev'+n+'_'+i);if(!el)continue;
+  const up=s.symbol.toUpperCase();
+  const mine=plan.filter(p=>String(p.symbol).toUpperCase()===up);
+  if(!mine.length){el.innerHTML='<span class="mut">nothing open or resting on this pair right now</span>';continue}
+  let out='';
+  for(const side of ['BUY','SELL']){
+   const rows=mine.filter(p=>String(p.side).toUpperCase()===side&&p.ok);
+   if(!rows.length)continue;
+   const lv=rows[0].tp,dp=+rows[0].digits||2,pp=rows[0].pips;
+   out+='<span class="side '+side+'">'+side+'</span> <span class="mono">'+
+    rows.length+' × '+(lv==null?'-':fmt(lv,dp))+'</span>'+
+    (pp==null?'':' <span class="mut">('+fmt(pp,1)+' pips)</span>')+' · '}
+  const rest=mine.filter(p=>p.ok&&p.kind==='pending').length;
+  if(rest)out+='<span class="mut">'+rest+' resting order'+(rest===1?'':'s')+'</span> · ';
+  const bad=mine.filter(p=>!p.ok);
+  if(bad.length)out+='<span class="down">'+bad.length+' rejected: '+
+   esc(bad[0].error||'rejected')+'</span>';
+  if(mine.some(p=>p.ok&&p.adjusted))out+=' <span class="mut">· widened to the broker minimum</span>';
+  el.innerHTML=out||'<span class="mut">-</span>'}}
+async function tpPreview(n,force){
+ const my=++TPM.ts;
+ const st=tpSpecs(n),fb=$id('tpFb'+n);
+ if(st.error){if(fb){fb.className='feedback err';fb.textContent=st.error};return}
+ if(!Object.keys(st.specs).length)return;
+ try{const j=await post('/api/tps',{account:+n,symbols:st.specs,dry_run:true});
+  if(my!==TPM.ts)return;                // stale reply after another edit
+  tpPaintPlan(n,j);
+  if(fb){fb.className='feedback';
+   fb.textContent='preview only · '+(j.detail||'')+' · nothing sent yet'}}
+ catch(e){if(my===TPM.ts&&fb){fb.className='feedback err';fb.textContent=e.message}}}
+async function tpApply(n){
+ if(TPM.busy)return;
+ const st=tpSpecs(n),fb=$id('tpFb'+n);
+ if(st.error){if(fb){fb.className='feedback err';fb.textContent=st.error};return}
+ if(!Object.keys(st.specs).length)return;
+ if(TPM.timer){clearTimeout(TPM.timer);TPM.timer=null}
+ TPM.busy=true;
+ const b=$id('tpApply'+n);if(b){b.disabled=true;asmrPop(b)}
+ if(fb){fb.className='feedback';fb.textContent='sending TP to every open position ...'}
+ try{const j=await post('/api/tps',{account:+n,symbols:st.specs,dry_run:false});
+  tpPaintPlan(n,j);
+  if(fb){fb.className='feedback '+(j.failed?'err':'ok');
+   fb.textContent=(j.detail||'done')+' · '+(j.wall_ms||0)+' ms wall'}
+  toast('TP account '+n+': '+(j.detail||'done'),!j.failed);refresh()}
+ catch(e){if(fb){fb.className='feedback err';fb.textContent='REJECTED: '+e.message}
+  toast('TP: '+e.message,false)}
+ finally{TPM.busy=false;if(b)b.disabled=false}}
 /* ---------- StopExe straddle (buy stop + sell stop around live) ----------
    Search runs on the broker feed (live quotes only): the universe is the
    account's spreads map, freshest quote wins.  Bracket math lives
    server-side (/api/stopexe/preview) so the panel and EXECUTE agree. */
 function stexUniverse(n){
   const a=(P.accounts||{})[n]||{};const sp=a.spreads||{};
-  return Object.keys(sp)}
+  return execSymbols(Object.keys(sp))}
 /* live [bid,ask,ts] row for a symbol from the panel's spots feed
    (case-insensitive; null when the symbol is not streaming) */
 function spotRow(sym){
@@ -2329,7 +2580,7 @@ function openOrderModal(n){
   sel.innerHTML=keys.map(k=>'<option'+(k===cur?' selected':'')+'>'+esc(k)+'</option>').join('');
   if(cur&&keys.includes(cur))sel.value=cur;
  };
- paint(Object.keys(fromPanel));
+ paint(execSymbols(Object.keys(fromPanel)));
  $id('modalBg').classList.add('open');
  const fill=function(){
   const sym=sel.value;if(!sym)return;
@@ -2343,7 +2594,7 @@ function openOrderModal(n){
   }).catch(function(){})};
  // working even when the panel cache is stale: top up the pair list live
  api('/api/spots').then(function(j){
-  const keys=Object.keys(j.spots||{}).filter(k=>j.spots[k]&&j.spots[k].bid);
+  const keys=execSymbols(Object.keys(j.spots||{}).filter(k=>j.spots[k]&&j.spots[k].bid));
   if(keys.length)paint(keys);
   fill();
  }).catch(function(){fill()});
@@ -2746,8 +2997,9 @@ function newsFillSymbols(){
 }
 function newsDefaultSymbol(){
   const rows=NW.quotes[NW.acc]||[];
-  const usd=rows.find(function(r){return /^XAUUSD(?:c(?:[.]|$)|[.]|$)/i.test(r.symbol)});
-  const gold=usd||rows.find(function(r){return /XAU|GOLD/i.test(r.symbol)});
+  /* only USD gold is a valid default - XAUEUR/XAUGBP are different books */
+  const gold=rows.find(function(r){return isUsdGold(r.symbol)})||
+   rows.find(function(r){return isGoldFamily(r.symbol)&&!isCrossGold(r.symbol)});
   return (gold||rows[0]||{}).symbol||''
 }function newsControls(){
   const box=$id('newsControls');if(!box)return;

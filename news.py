@@ -386,8 +386,20 @@ def quotes(account: int) -> dict:
         spots = {}
     upper = {str(k).upper(): v for k, v in spots.items()}
     rows: list[dict] = []
+    try:
+        from spot import gold_rank, is_cross_gold
+    except Exception:
+        def is_cross_gold(_s):
+            return False
+
+        def gold_rank(_s):
+            return 50
     for sym, info in syms.items():
         info = info or {}
+        # XAUEUR / XAUGBP / GOLDEURO are gold in another currency - never
+        # offer them as the news trade's execution symbol.
+        if is_cross_gold(sym):
+            continue
         try:
             if int(info.get("trade_mode", 4)) == 0:
                 continue
@@ -439,7 +451,8 @@ def quotes(account: int) -> dict:
                                  name=f"news-probe-{account}").start()
             except Exception:
                 pass
-    rows.sort(key=lambda r: r["symbol"])
+    # USD gold (XAUUSD / its broker variants) leads the picker.
+    rows.sort(key=lambda r: (gold_rank(r["symbol"]), str(r["symbol"])))
     return {"account": int(account), "symbols": rows,
             "source": source, "probed_at": probed_at}
 

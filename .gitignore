@@ -1,4 +1,5 @@
 acc.env
+keys.txt
 acc.enc
 session.json
 session.enc

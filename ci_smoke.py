@@ -268,6 +268,8 @@ def stopsl_defaults() -> None:
                          "freeze_level": 0}}
     monitor.read_positions = lambda inst: [dict(r) for r in rows]
     spot.read_spots = lambda *a, **k: dict(spots)
+    # no resting stop/limit orders unless a case below says otherwise
+    spot.read_pending_orders = lambda inst: []
     stopexe.symbol_trade_levels = lambda symbol, account=None: dict(
         levels[str(symbol).upper()])
 
@@ -305,6 +307,59 @@ def stopsl_defaults() -> None:
     assert len(calls) == 1 and len(calls[0]) == 2, calls
     assert all(c[0] == "SLPOS" for c in calls[0]), calls
 
+    # ---- resting stop/limit orders take the same level -------------------
+    # An order is measured from its OWN price (that is where it fills and
+    # what the broker validates against) and moved with MODIFY, which keeps
+    # the order's target: the tp field travels as 0.
+    orders = [
+        {"ticket": "9001", "symbol": "XAUUSD", "type": "BUY LIMIT",
+         "volume": "0.10", "price": "4060.00", "sl": "", "tp": ""},
+        {"ticket": "9002", "symbol": "XAUUSD", "type": "SELL STOP",
+         "volume": "0.10", "price": "4120.00", "sl": "", "tp": ""},
+    ]
+    spot.read_pending_orders = lambda inst: [dict(o) for o in orders]
+    plan = stopsl.build_plan(1, {"XAUUSD": {"mode": "pips", "value": 10}})
+    by_ticket = {it["ticket"]: it for it in plan["plan"]}
+    assert by_ticket["111"]["sl"] == 4090.50, by_ticket["111"]
+    assert by_ticket["9001"]["kind"] == "pending", by_ticket["9001"]
+    assert by_ticket["9001"]["sl"] == 4050.0, by_ticket["9001"]
+    assert by_ticket["9002"]["sl"] == 4130.0, by_ticket["9002"]
+    assert plan["pending_orders"] == 2, plan
+
+    plan = stopsl.build_plan(1, {"XAUUSD": {"mode": "price", "value": 4050}})
+    by_ticket = {it["ticket"]: it for it in plan["plan"]}
+    assert by_ticket["9001"]["ok"], by_ticket["9001"]      # below the order
+    assert not by_ticket["9002"]["ok"], by_ticket["9002"]  # above the order
+    assert "above the order price" in by_ticket["9002"]["error"], \
+        by_ticket["9002"]
+
+    mods = []
+
+    class OrderSender:
+        def send_batch(self, *cmds, timeout=None):
+            mods.append(cmds)
+            out = []
+            for c in cmds:
+                if c[0] == "MODIFY":
+                    # order ack price|ticket|sl|tp
+                    out.append((True, f"{c[1]}|{c[1]}|{c[2]}|0.0"))
+                else:
+                    # position ack sl|tp|bid|ask
+                    out.append((True, f"{c[2]}|0.0|4100.50|4100.70"))
+            return out
+
+    executor.sender_for = lambda account: OrderSender()
+    res = stopsl.apply_stops(1, {"XAUUSD": {"mode": "pips", "value": 10}})
+    assert res["applied"] == 4 and res["failed"] == 0, res
+    assert [c[0] for c in mods[0]] == ["SLPOS", "SLPOS", "MODIFY", "MODIFY"], \
+        mods
+    assert all(c[3] == "0" for c in mods[0] if c[0] == "MODIFY"), mods
+    landed = {it["ticket"]: it["sl"] for it in res["plan"]}
+    assert landed["9001"] == 4050.0 and landed["9002"] == 4130.0, landed
+    assert res["pending_orders"] == 2, res
+    spot.read_pending_orders = lambda inst: []
+    executor.sender_for = lambda account: Sender()   # back to positions only
+
     many = [dict(rows[0], ticket=str(200 + i)) for i in range(40)]
     monitor.read_positions = lambda inst: [dict(r) for r in many]
     calls.clear()
@@ -319,6 +374,145 @@ def stopsl_defaults() -> None:
     executor.sender_for = lambda account: OldSender()
     res = stopsl.apply_stops(1, {"XAUUSD": {"mode": "pips", "value": 5}})
     assert res["applied"] == 0 and "v1.82" in res["detail"], res
+
+
+def takeprofit_defaults() -> None:
+    """TP re-targets every open position of an account in one batch.
+
+    Mirror of STOP: pip targets follow the side (BUY above the bid, SELL
+    below the ask), price targets are absolute, a wrong-side target is
+    refused rather than flipped, and a target inside the broker's minimum
+    distance is widened and reported as adjusted.  The stop is untouched.
+    """
+    import executor
+    import monitor
+    import spot
+    import stopexe
+    import takeprofit
+
+    rows = [
+        {"ticket": "111", "symbol": "XAUUSD", "side": "BUY",
+         "volume": "0.10", "open": "4000.00"},
+        {"ticket": "112", "symbol": "XAUUSD", "side": "SELL",
+         "volume": "0.10", "open": "4150.00"},
+        {"ticket": "113", "symbol": "USDJPY", "side": "BUY",
+         "volume": "0.10", "open": "156.000"},
+    ]
+    spots = {"XAUUSD": ("4100.50", "4100.70", "ci"),
+             "USDJPY": ("156.250", "156.253", "ci")}
+    levels = {"XAUUSD": {"digits": 2, "stops_level": 30,
+                         "freeze_level": 0},
+              "USDJPY": {"digits": 3, "stops_level": 0,
+                         "freeze_level": 0}}
+    monitor.read_positions = lambda inst: [dict(r) for r in rows]
+    spot.read_spots = lambda *a, **k: dict(spots)
+    stopexe.symbol_trade_levels = lambda symbol, account=None: dict(
+        levels[str(symbol).upper()])
+
+    # no resting stop/limit orders unless a case below says otherwise
+    spot.read_pending_orders = lambda inst: []
+
+    plan = takeprofit.build_plan(1, {"XAUUSD": {"mode": "pips", "value": 10},
+                                      "USDJPY": {"mode": "pips", "value": 10}})
+    by_ticket = {it["ticket"]: it for it in plan["plan"]}
+    assert by_ticket["111"]["tp"] == 4110.50, by_ticket["111"]
+    assert by_ticket["112"]["tp"] == 4090.70, by_ticket["112"]
+    assert by_ticket["113"]["tp"] == 156.350, by_ticket["113"]
+    assert all(it["pips"] == 10.0 for it in plan["plan"]), plan
+
+    plan = takeprofit.build_plan(1, {"XAUUSD": {"mode": "price",
+                                                "value": 4050}})
+    by_ticket = {it["ticket"]: it for it in plan["plan"]}
+    assert not by_ticket["111"]["ok"], by_ticket["111"]
+    assert "above the live bid" in by_ticket["111"]["error"]
+    assert by_ticket["112"]["ok"] and by_ticket["112"]["tp"] == 4050.0
+
+    plan = takeprofit.build_plan(1, {"XAUUSD": {"mode": "pips", "value": 0.1}})
+    tight = [it for it in plan["plan"] if it["ticket"] == "111"][0]
+    assert tight["adjusted"], tight
+    assert tight["tp"] == 4100.81, tight           # 30-point broker floor
+
+    calls = []
+
+    class Sender:
+        def send_batch(self, *cmds, timeout=None):
+            calls.append(cmds)
+            return [(True, f"{c[2]}|4100.00|4100.50|4100.70") for c in cmds]
+
+    executor.sender_for = lambda account: Sender()
+    res = takeprofit.apply_tps(1, {"XAUUSD": {"mode": "pips", "value": 10},
+                                    "USDJPY": {"mode": "pips", "value": 10}})
+    assert res["applied"] == 3 and res["failed"] == 0, res
+    assert len(calls) == 1 and len(calls[0]) == 3, calls
+    assert all(c[0] == "TPPOS" for c in calls[0]), calls
+
+    # ---- resting stop/limit orders take the same target ------------------
+    # An order is measured from its OWN price and moved with MODIFY, which
+    # keeps the order's stop: the sl field travels as 0.
+    orders = [
+        {"ticket": "9001", "symbol": "XAUUSD", "type": "BUY LIMIT",
+         "volume": "0.10", "price": "4060.00", "sl": "", "tp": ""},
+        {"ticket": "9002", "symbol": "XAUUSD", "type": "SELL STOP",
+         "volume": "0.10", "price": "4120.00", "sl": "", "tp": ""},
+    ]
+    spot.read_pending_orders = lambda inst: [dict(o) for o in orders]
+    plan = takeprofit.build_plan(1, {"XAUUSD": {"mode": "pips", "value": 10}})
+    by_ticket = {it["ticket"]: it for it in plan["plan"]}
+    assert by_ticket["111"]["tp"] == 4110.50, by_ticket["111"]
+    assert by_ticket["9001"]["kind"] == "pending", by_ticket["9001"]
+    assert by_ticket["9001"]["tp"] == 4070.0, by_ticket["9001"]
+    assert by_ticket["9002"]["tp"] == 4110.0, by_ticket["9002"]
+    assert plan["pending_orders"] == 2, plan
+
+    plan = takeprofit.build_plan(1, {"XAUUSD": {"mode": "price",
+                                                "value": 4050}})
+    by_ticket = {it["ticket"]: it for it in plan["plan"]}
+    assert not by_ticket["9001"]["ok"], by_ticket["9001"]  # below the order
+    assert "above the order price" in by_ticket["9001"]["error"], \
+        by_ticket["9001"]
+    assert by_ticket["9002"]["ok"], by_ticket["9002"]
+
+    mods = []
+
+    class OrderSender:
+        def send_batch(self, *cmds, timeout=None):
+            mods.append(cmds)
+            out = []
+            for c in cmds:
+                if c[0] == "MODIFY":
+                    # order ack price|ticket|sl|tp
+                    out.append((True, f"{c[1]}|{c[1]}|0.0|{c[3]}"))
+                else:
+                    # position ack tp|sl|bid|ask
+                    out.append((True, f"{c[2]}|0.0|4100.50|4100.70"))
+            return out
+
+    executor.sender_for = lambda account: OrderSender()
+    res = takeprofit.apply_tps(1, {"XAUUSD": {"mode": "pips", "value": 10}})
+    assert res["applied"] == 4 and res["failed"] == 0, res
+    assert [c[0] for c in mods[0]] == ["TPPOS", "TPPOS", "MODIFY", "MODIFY"], \
+        mods
+    assert all(c[2] == "0" for c in mods[0] if c[0] == "MODIFY"), mods
+    landed = {it["ticket"]: it["tp"] for it in res["plan"]}
+    assert landed["9001"] == 4070.0 and landed["9002"] == 4110.0, landed
+    assert res["pending_orders"] == 2, res
+    spot.read_pending_orders = lambda inst: []
+    executor.sender_for = lambda account: Sender()   # back to positions only
+
+    many = [dict(rows[0], ticket=str(200 + i)) for i in range(40)]
+    monitor.read_positions = lambda inst: [dict(r) for r in many]
+    calls.clear()
+    res = takeprofit.apply_tps(1, {"XAUUSD": {"mode": "pips", "value": 5}})
+    assert [len(c) for c in calls] == [32, 8], [len(c) for c in calls]
+    assert res["applied"] == 40, res
+
+    class OldSender:
+        def send_batch(self, *cmds, timeout=None):
+            return [(False, "unknown cmd TPPOS")] * len(cmds)
+
+    executor.sender_for = lambda account: OldSender()
+    res = takeprofit.apply_tps(1, {"XAUUSD": {"mode": "pips", "value": 5}})
+    assert res["applied"] == 0 and "v1.83" in res["detail"], res
 
 
 def marketexe_defaults() -> None:
@@ -1078,10 +1272,20 @@ def main() -> int:
         try:
             stopsl_defaults()
             print("OK   stopsl    <- one level per pair moved onto every open "
-                  "position in one batch, broker floor respected")
+                  "position and resting order in one batch, broker floor "
+                  "respected")
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"stopsl defaults: {exc}")
             print(f"FAIL stopsl   <- {exc}", file=sys.stderr)
+
+        try:
+            takeprofit_defaults()
+            print("OK   takeprofit <- one target per pair moved onto every "
+                  "open position and resting order in one batch, stops "
+                  "untouched")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"takeprofit defaults: {exc}")
+            print(f"FAIL takeprofit <- {exc}", file=sys.stderr)
 
         try:
             marketexe_defaults()

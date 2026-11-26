@@ -292,6 +292,66 @@ def _catalogue_quoted(fields: list[str] | None) -> bool:
     except (TypeError, ValueError, IndexError):
         return False
 
+# ---------------------------------------------------------------- gold ----
+# Gold is quoted under many names.  Only the USD book (XAUUSD and the
+# broker's suffixed variants, FxPro's GOLD/GOLDoz) is the execution gold this
+# app trades; XAUEUR / XAUGBP / GOLDEURO are gold priced in ANOTHER currency
+# and are not interchangeable.  The panel used to default to whichever XAU*
+# name sorted first, so a euro-gold quote could be armed instead of XAUUSD.
+_GOLD_CCY = ("USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD",
+             "CNH", "CNY", "ZAR", "MXN", "TRY", "SEK", "NOK", "DKK")
+
+
+def _gold_key(symbol: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(symbol or "").upper())
+
+
+def is_gold_family(symbol: str) -> bool:
+    key = _gold_key(symbol)
+    return key.startswith("XAU") or key.startswith("GOLD")
+
+
+def is_usd_gold(symbol: str) -> bool:
+    """True for the USD gold book only (XAUUSD*, GOLD/GOLDoz)."""
+    key = _gold_key(symbol)
+    if key.startswith("XAUUSD") or key == "XAU":
+        return True
+    if key.startswith("GOLD"):
+        rest = key[4:]
+        return not any(rest.startswith(ccy) and ccy != "USD"
+                       for ccy in _GOLD_CCY)
+    return False
+
+
+def is_cross_gold(symbol: str) -> bool:
+    """Gold priced in a non-USD currency (XAUEUR, XAUGBP, GOLDEURO...)."""
+    return is_gold_family(symbol) and not is_usd_gold(symbol)
+
+
+def gold_rank(symbol: str) -> int:
+    """Sort key: exact XAUUSD first, its broker variants next."""
+    key = _gold_key(symbol)
+    if not is_gold_family(key):
+        return 50
+    if is_cross_gold(key):
+        return 40
+    if key in ("XAUUSD", "XAU", "GOLD", "GOLDOZ"):
+        return 0
+    return 1
+
+
+def execution_symbols(symbols) -> list[str]:
+    """Execution universe: USD gold first, cross-currency gold removed.
+
+    Everything else keeps its feed order, so EURUSD/GBPUSD/USDJPY are not
+    reshuffled behind the gold names.
+    """
+    rows = [(gold_rank(str(s)), i, str(s))
+            for i, s in enumerate(symbols or []) if str(s).strip()]
+    rows.sort(key=lambda r: (r[0], r[1]))
+    return [s for _rank, _i, s in rows if not is_cross_gold(s)]
+
+
 def resolve_symbol(symbol: str, inst: int) -> str:
     """Broker-exact symbol for `symbol` on terminal `inst`.
 
@@ -332,6 +392,8 @@ def resolve_symbol(symbol: str, inst: int) -> str:
         cands = [name for name in cat
                  if name.upper().startswith(up) and len(name) > len(sym)
                  and _catalogue_tradeable(cat.get(name))]
+        if is_gold_family(sym):
+            cands = [n for n in cands if not is_cross_gold(n)] or cands
         if cands:
             def _score(name: str) -> tuple:
                 extra = name[len(sym):]
@@ -362,6 +424,8 @@ def resolve_symbol(symbol: str, inst: int) -> str:
     if suffix and (sym + suffix) in live:
         return sym + suffix
     cands = [s for s in live if s.startswith(sym) and len(s) > len(sym)]
+    if is_gold_family(sym):
+        cands = [s for s in cands if not is_cross_gold(s)] or cands
     if len(cands) == 1:
         return cands[0]
     up = sym.upper()
@@ -1851,9 +1915,16 @@ def read_spots(max_age: float = 0.1) -> dict[str, tuple[str, str, str]]:
                     rows = _parse_spots_file(p)
                 except OSError:
                     continue
-                if len(_SPOTS_FILE_CACHE) > 64:
-                    _SPOTS_FILE_CACHE.clear()
-                _SPOTS_FILE_CACHE[p] = (stamp, rows)
+                # The EA rewrites spots.csv in place (truncate, then rows), so
+                # a read can land after the truncate and before the first row.
+                # Never replace a full snapshot with an empty one - hold the
+                # last complete rows until the next write.
+                if not rows and entry is not None and entry[1]:
+                    rows = entry[1]
+                else:
+                    if len(_SPOTS_FILE_CACHE) > 64:
+                        _SPOTS_FILE_CACHE.clear()
+                    _SPOTS_FILE_CACHE[p] = (stamp, rows)
             for name, bid, ask, ts in rows:
                 spots[name] = (bid, ask, ts)
         for s in PAIRS:
