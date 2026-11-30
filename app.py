@@ -27,7 +27,7 @@ from info import snapshot
 from spot import (read_spots, feed_age, term_running, read_header,
                   resolve_symbol, read_accounts, pick_terminal)
 from executor import start_scheduler, sender_for
-from monitor import read_positions, account_info
+from monitor import read_positions, account_info, foreign_positions
 import stopexe as stopexe_mod
 import stopsl
 import takeprofit
@@ -140,6 +140,12 @@ def add_security_headers(response):
         response.headers["Vary"] = "Origin"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
+    # Every HTML page is regenerated from front.py per request, but without a
+    # cache header browsers keep a heuristic copy - after a restart the panel
+    # can still show the previous UI (a newly added button looks missing).
+    # JSON payloads keep their own explicit Cache-Control where it matters.
+    if response.mimetype == "text/html":
+        response.headers["Cache-Control"] = "no-store, max-age=0"
     if getattr(g, "auth_from_query", False):
         _set_auth_cookie(response)
         g.auth_from_query = False
@@ -1517,7 +1523,16 @@ def api_panel():
         for n in ("1", "2"):
             if n in snap["accounts"]:
                 snap["accounts"][n] = _acc_panel(snap["accounts"][n], int(n))
+                # Positions whose magic is not ours came from another
+                # terminal/EA/copy service on the same account; expose them
+                # so a rogue book is visible instead of looking like ours.
+                _foreign = foreign_positions(int(n))
+                if _foreign:
+                    snap["accounts"][n]["foreign_positions"] = _foreign
         snap["system"] = _system()
+        snap["system"]["foreign_positions"] = {
+            n: len(snap["accounts"].get(n, {}).get("foreign_positions") or [])
+            for n in ("1", "2")}
         snap["spots"] = read_spots()
         return jsonify({"ok": True, "ts": snap["ts"], "accounts": snap["accounts"],
                         "system": snap["system"],

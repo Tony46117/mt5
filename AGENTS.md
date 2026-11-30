@@ -161,6 +161,38 @@ git token: never commit it - keep it in a gitignored file (keys.txt) or $GIT_TOK
   replaced with a pointer (never commit it).  That token is still in commit
   `b8269cf` history - rotate it.
 
+## Magic-0 order invariant (2026-11-30, Freebuff)
+
+- On 2026-11-30 the demo 57525387 was being traded in sub-second 0.01/0.10
+  XAUUSD bursts (tickets 144619760/61/64/66/67 then 144620158..190, all
+  `magic=0`, empty comment). They were NOT placed by this stack: every
+  Python caller passes an explicit bridge magic and `exec_audit.log` has no
+  OPEN at those times. The account's last authorizations came from
+  102.208.44.34 (Konnect Data, Nakuru) while this machine is on
+  154.159.237.92 (Airtel, Nakuru) - a different client, logged in with the
+  master password.
+- The reason that could not be proven from the journal alone: OPEN is sent
+  with `OrderSendAsync`, and MT5 does **not** write async requests to the
+  terminal journal. A controlled test (T2, 0.01 XAUUSD) produced a fill and
+  an `exec_out.csv` line but zero journal entries. A missing request line is
+  therefore NOT evidence, and the old "no request line = foreign" note in
+  this file is superseded.
+- `SpotDump.mq5` v1.84: OPEN and PENDING now refuse `magic <= 0` with
+  `refused OPEN: magic 0 is not a bridge magic` (OPEN had no guard at all),
+  and every executed command is `Print`ed as `EXEC_IN <id> <line>` into
+  `MQL5/logs/YYYYMMDD.log` (flushed periodically, survives the EA deleting
+  each `exec_in.*.txt`).
+- `executor.py`: `_check_magic()` runs in `_write_cmd`, the single funnel for
+  `send`/`send_batch`, and raises on OPEN/PENDING with a blank or 0 magic
+  before anything is written. Covers manual, news, scheduler, stop and
+  market paths.
+- `test_executor.py`: `OrderMagicTest` (4 cases) and `ci_smoke.py`:
+  `order_magic_guard()` assert both the Python refusal and the EA source
+  string, so a future EA rebuild cannot silently lose the guard.
+- Cannot evict the other session from code. Change the 57525387 master
+  password (or kill sessions) in the HFM cabinet; the panel keeps listing
+  foreign tickets under `system.foreign_positions` until then.
+
 ## TP/STOP on resting orders (2026-11-26, Freebuff)
 
 - STOP and TP now also cover the account's resting stop/limit orders
@@ -193,3 +225,23 @@ git token: never commit it - keep it in a gitignored file (keys.txt) or $GIT_TOK
   pending book too (so resting stops are deleted, not just positions).
 - Edits to `app.py` / `front.py` are additive hunks in the news endpoint and
   news modal; no existing fixed/full-margin path was rewritten.
+
+## Foreign-position guard + command audit (2026-11-30, Freebuff)
+
+- Account 1 (demo 57525387) was being scalped with 5 x 0.1-lot XAUUSD
+  bursts.  Those positions carry `magic=0` and an empty comment: every order
+  this app sends is stamped 777001/777002 (manual / pending), 777003
+  (stopexe), 777004 (marketexe) or 777000+slot (scheduler), always with a
+  comment.  The terminal journal also showed `previous successful
+  authorization performed from 102.208.44.34`, and at 08:03:13 - while the
+  whole stack was stopped - a sync found 11 positions already open.  So the
+  book is another terminal/EA/phone session on the same login, not this app.
+- `monitor.py`: `OUR_MAGICS`, `is_foreign_position()`, `foreign_positions()`.
+- `app.py` `/api/panel`: per-account `foreign_positions` plus
+  `system.foreign_positions` counts (additive).
+- `metrics.py`: logs one WARNING per foreign ticket ("not placed by this app").
+- `executor.py`: `exec_audit.log` (gitignored via `*.log`) records every
+  command handed to a terminal - time, slot, id, caller, full command - since
+  the EA deletes each `exec_in.*.txt` and `exec_out.csv` is not durable.
+- Killing this app cannot stop that other session; the login itself has to be
+  changed/killed at the broker, then re-saved here.

@@ -12,6 +12,7 @@ from config import CONFIG, setup_logging
 
 from spot import (read_accounts, read_header, pick_terminal, BOLD, DIM,
                   RESET, GREEN, RED, YELLOW)
+from monitor import OUR_MAGICS as _OUR_MAGICS
 import database as db
 
 log = setup_logging(__name__)
@@ -43,6 +44,7 @@ class MetricsObserver(threading.Thread):
         # accounts take turns, so each equity curve sampled every ~20 s
         # instead of the documented 10 s (and the accounts interleaved).
         self._last_sample: dict[int, float] = {1: 0.0, 2: 0.0}
+        self._foreign_warned: set[str] = set()
 
     def _read(self, inst: int) -> tuple[dict, list[dict]]:
         login = read_accounts().get(inst, {}).get("login", "")
@@ -66,11 +68,28 @@ class MetricsObserver(threading.Thread):
                 rows.append({"ticket": parts[0], "symbol": parts[1],
                              "side": parts[2], "volume": parts[3],
                              "pl": parts[6], "swap": parts[7],
-                             "time": parts[9]})
+                             "magic": parts[8], "time": parts[9],
+                             "comment": parts[10] if len(parts) > 10 else ""})
         return head, rows
 
     def _poll_account(self, inst: int) -> None:
         head, rows = self._read(inst)
+        # A position whose magic is not one of ours was opened by another
+        # terminal/EA/copy service on this account.  Say it once per ticket
+        # instead of letting the panel imply this app traded it.
+        for _r in rows:
+            _t = _r["ticket"]
+            if _t in self._foreign_warned:
+                continue
+            _magic = str(_r.get("magic", "")).strip() or "0"
+            if _magic.isdigit() and int(_magic) in _OUR_MAGICS:
+                continue
+            self._foreign_warned.add(_t)
+            log.warning(
+                f"account {inst}: FOREIGN position {_t} "
+                f"{_r['side']} {_r['volume']} {_r['symbol']} "
+                f"magic={_magic} comment='{_r.get('comment', '')}' "
+                f"- not placed by this app (another terminal on this account)")
         key = f"closed_trades_{inst}"
         closed = _load(key, [])
 

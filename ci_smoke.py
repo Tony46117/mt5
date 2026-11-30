@@ -541,7 +541,10 @@ def marketexe_defaults() -> None:
 
     class FakeMarginSender:
         def send(self, *args, **kwargs):
-            return True, "10.12|4000|400|USC|0|0|1|1|0.01"
+            # The ack currency must match `funds` (USD): since 2026-11-10 a
+            # rate quoted in another currency is refused instead of sizing a
+            # basket 100x off, so a USC ack on a USD account is a bad fixture.
+            return True, "10.12|4000|400|USD|0|0|1|1|0.01"
 
     meta.update({"broker_symbol": "XAUUSDc", "tick_value": 1.0,
                  "tick_size": 0.01, "contract_size": 1.0,
@@ -1144,6 +1147,44 @@ def margin_currency_guard() -> None:
         marketexe._broker_margin_ccy.update(saved_ccy)
 
 
+def order_magic_guard() -> None:
+    """No order leaves this app with magic 0.
+
+    A magic-0 position cannot be attributed: it looks exactly like one opened
+    by another terminal signed into the same account (2026-11-30, the 0.10-lot
+    XAUUSD bursts).  ``_write_cmd`` is the only funnel every send goes
+    through, so refusing there covers the manual, news, scheduler, stop and
+    market paths at once.
+    """
+    import tempfile
+    from pathlib import Path as _Path
+
+    import executor
+
+    sender = executor.SendCommand(1)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _Path(tmp)
+        for parts in (("OPEN", "XAUUSD", "BUY", "0.10", "0", "0", "0", "py"),
+                      ("PENDING", "XAUUSD", "BUYSTOP", "0.01", "3700",
+                       "0", "0", "", "pend")):
+            try:
+                sender._write_cmd(root, parts)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"{parts[0]} with magic 0 was accepted")
+        assert not list(root.glob("exec_in.*.txt")), "refused command still written"
+        sender._write_cmd(root, ("OPEN", "XAUUSD", "BUY", "0.01",
+                                 "0", "0", "777001", "py"))
+        body = next(root.glob("exec_in.*.txt")).read_text(encoding="ascii")
+        assert "\t777001\tpy" in body, body
+
+    ea = _Path(__file__).with_name("SpotDump.mq5")
+    src = ea.read_text(encoding="utf-8", errors="replace")
+    assert src.count("magic 0 is not a bridge magic") == 2, \
+        "EA must refuse magic 0 on both OPEN and PENDING"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Boot the panel and check every page renders")
     ap.add_argument("--port", type=int, default=8010)
@@ -1302,6 +1343,14 @@ def main() -> int:
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"margin currency guard: {exc}")
             print(f"FAIL margin    <- {exc}", file=sys.stderr)
+
+        try:
+            order_magic_guard()
+            print("OK   magic     <- no order leaves the app with magic 0 "
+                  "(unattributable to this client)")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"order magic guard: {exc}")
+            print(f"FAIL magic     <- {exc}", file=sys.stderr)
 
         try:
             scheduler_flexibility_defaults()

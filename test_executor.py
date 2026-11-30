@@ -155,5 +155,44 @@ class ResultReaderTest(unittest.TestCase):
             self.assertLess(elapsed, 1.5, f"batch waited {elapsed:.2f}s for acks")
 
 
+
+class OrderMagicTest(unittest.TestCase):
+    """Every order command must carry a non-zero bridge magic."""
+
+    def setUp(self):
+        self.sender = executor.SendCommand(1)
+        self.tmp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write(self, parts):
+        return self.sender._write_cmd(self.root, parts)
+
+    def test_open_with_magic_zero_is_refused_before_write(self):
+        with self.assertRaises(ValueError):
+            self._write(("OPEN", "XAUUSD", "BUY", "0.10", "0", "0", "0", "py"))
+        self.assertEqual(list(self.root.glob("exec_in.*.txt")), [])
+
+    def test_pending_with_blank_magic_is_refused(self):
+        with self.assertRaises(ValueError):
+            self._write(("PENDING", "XAUUSD", "BUYSTOP", "0.01", "3700",
+                         "0", "0", "", "pend"))
+        self.assertEqual(list(self.root.glob("exec_in.*.txt")), [])
+
+    def test_open_with_bridge_magic_is_written(self):
+        cid, path = self._write(("OPEN", "XAUUSD", "BUY", "0.10",
+                                 "0", "0", "777001", "py"))
+        self.assertTrue(path.exists())
+        body = path.read_text(encoding="ascii")
+        self.assertIn("\t777001\tpy", body)
+
+    def test_legacy_open_without_magic_field_is_allowed(self):
+        # The EA applies MAGIC_PY when the field is absent, so this stays safe.
+        cid, path = self._write(("OPEN", "XAUUSD", "BUY", "0.01"))
+        self.assertTrue(path.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

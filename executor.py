@@ -8,6 +8,7 @@ import time
 import uuid
 import datetime as dt
 import os
+import sys
 
 from config import CONFIG, setup_logging
 
@@ -17,6 +18,56 @@ from spot import exec_in_path, exec_out_path, feed_age, resolve_symbol, BOLD, DI
 import database as db
 
 log = setup_logging(__name__)
+
+# Durable record of every command handed to a terminal.  The EA deletes each
+# exec_in.*.txt as it drains it, and exec_out.csv is overwritten by the EA's
+# own reads, so without this line an order that appeared on the account left
+# no evidence of which client sent it.  One append per command, no fsync, off
+# the latency-critical write path.  Gitignored via *.log.
+AUDIT_FILE = Path(__file__).with_name("exec_audit.log")
+_AUDIT_LOCK = threading.Lock()
+
+def _audit_command(inst: int, cid: str, parts: tuple[str, ...]) -> None:
+    try:
+        caller = sys._getframe(2).f_code.co_name
+    except Exception:
+        caller = "?"
+    try:
+        line = (f"{dt.datetime.now().isoformat(timespec='milliseconds')}\t"
+                f"t{inst}\t{cid}\t{caller}\t"
+                + "\t".join(str(p) for p in parts) + "\n")
+        with _AUDIT_LOCK:
+            with open(AUDIT_FILE, "a", encoding="utf-8") as fh:
+                fh.write(line)
+    except Exception:
+        pass  # an audit failure must never block an order
+
+
+# Magic is how an order proves it came from this bridge.  Magic 0 is never
+# ours: a position carrying it is indistinguishable from one opened by a
+# different terminal signed into the same account.  On 2026-11-30 a burst of
+# 0.10-lot XAUUSD positions with magic=0 and no comment was initially blamed
+# on the app; it could not be, and this guard exists so it never can be.
+# Field index of the magic argument for each command that places an order.
+_MAGIC_FIELD = {"OPEN": 6, "PENDING": 7}
+
+
+def _check_magic(parts: tuple[str, ...]) -> None:
+    """Refuse an order command whose magic is 0/blank before it reaches disk."""
+    if not parts:
+        return
+    idx = _MAGIC_FIELD.get(str(parts[0]).upper())
+    if idx is None:
+        return
+    if len(parts) <= idx:
+        # Older callers omit the field entirely; the EA then applies its own
+        # non-zero default (MAGIC_PY), so there is nothing unsafe to send.
+        return
+    raw = str(parts[idx]).strip()
+    if not raw.isdigit() or int(raw) <= 0:
+        raise ValueError(
+            f"refusing {parts[0]} with magic {raw!r}: every order this app "
+            f"sends must carry a non-zero bridge magic (777001..777004)")
 
 # The EA consumes the pointer target AND drains every other pending
 # exec_in.*.txt in the same pass, so re-pointing faster than that is pure
@@ -210,6 +261,7 @@ class SendCommand:
         return found
 
     def _write_cmd(self, files_dir, parts: tuple[str, ...]) -> tuple[str, Path]:
+        _check_magic(parts)
         cid = uuid.uuid4().hex[:12]
         cmd_file = files_dir / f"exec_in.{cid}.txt"
         tmp_file = files_dir / f"exec_in.{cid}.tmp"
@@ -225,6 +277,7 @@ class SendCommand:
         finally:
             os.close(fd)
         os.replace(tmp_file, cmd_file)
+        _audit_command(self.inst, cid, parts)
         return cid, cmd_file
 
     def _await_result(self, cid: str, cmd_file, files_dir, out_path,

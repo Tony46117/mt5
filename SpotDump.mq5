@@ -1,6 +1,6 @@
 
 #property copyright "spot bridge"
-#property version   "1.83"
+#property version   "1.84"
 
 #define SPOT_FILE    "spots.csv"
 #define TRADES_FILE  "trades.csv"
@@ -1042,6 +1042,14 @@ void ExecuteLine(string line)
    string cmd = p[1];
    StringToUpper(cmd);
 
+   // Durable trace of every command the EA executes.  OPEN goes out with
+   // OrderSendAsync, which MT5 does NOT write to the terminal journal, so
+   // without this an async entry left no evidence anywhere but exec_out.csv
+   // (rewritten by the EA) - a rogue 0.10-lot burst was untraceable
+   // (2026-11-30).  The Experts log keeps one line per command, with the
+   // magic and comment the order carries, so every fill can be attributed.
+   Print("EXEC_IN ", line);
+
    if(cmd == "PING")
      {
       AppendOut(id, "OK", "pong " + IntegerToString((long)TimeLocal()));
@@ -1145,6 +1153,16 @@ void ExecuteLine(string line)
       double tp  = (k > 6) ? StringToDouble(p[6]) : 0.0;
       long   mg  = (k > 7) ? StringToInteger(p[7]) : MAGIC_PY;
       string cm  = (k > 8) ? p[8] : "py";
+      // Magic 0 is not one of ours: a position carrying it cannot be told
+      // apart from one opened by another terminal on the same account, and
+      // every order this bridge places must be attributable.  Refuse instead
+      // of silently sending an unowned order.  (STOPEXESL already coerces 0
+      // to MAGIC_PY; OPEN had no guard at all.)
+      if(mg <= 0)
+        {
+         AppendOut(id, "ERR", "refused OPEN: magic 0 is not a bridge magic");
+         return;
+        }
       int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
       double price = (ptype == ORDER_TYPE_BUY)
                      ? SymbolInfoDouble(sym, SYMBOL_ASK)
@@ -1375,6 +1393,12 @@ void ExecuteLine(string line)
       double tp    = (k > 7) ? StringToDouble(p[7]) : 0.0;
       long   mg    = (k > 8) ? StringToInteger(p[8]) : MAGIC_PY;
       string cm    = (k > 9) ? p[9] : "pend";
+      // Same invariant as OPEN: a resting order must carry a bridge magic.
+      if(mg <= 0)
+        {
+         AppendOut(id, "ERR", "refused PENDING: magic 0 is not a bridge magic");
+         return;
+        }
       int digits   = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
       double point = SymbolInfoDouble(sym, SYMBOL_POINT);
       double ask   = SymbolInfoDouble(sym, SYMBOL_ASK);

@@ -65,6 +65,25 @@ def parse_trades(raw: str) -> list[dict]:
             })
     return rows
 
+# Every order this app can send carries one of these magics: executor manual
+# orders 777001, manual pendings 777002, stopexe 777003, marketexe 777004,
+# and the schedule engine 777000+slot (777001/777002).  A position whose
+# magic is anything else - typically 0 with an empty comment - was placed by
+# another terminal, EA, phone app or broker copy service logged into the same
+# account.  The panel must never present that book as this app's work.
+OUR_MAGICS = frozenset((777001, 777002, 777003, 777004))
+
+def is_foreign_position(pos: dict) -> bool:
+    try:
+        magic = int(str(pos.get("magic", "")).strip() or 0)
+    except (TypeError, ValueError):
+        magic = 0
+    return magic not in OUR_MAGICS
+
+def foreign_positions(inst: int) -> list[dict]:
+    """Open positions on this slot that this app did NOT place."""
+    return [p for p in read_positions(inst) if is_foreign_position(p)]
+
 def read_positions(inst: int) -> list[dict]:
     login = read_accounts().get(inst, {}).get("login", "")
     path = _own_trades_path(inst)
