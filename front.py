@@ -3881,7 +3881,7 @@ SCHEDULED_TMPL = """<!doctype html>
 </body></html>"""
 
 SCHEDULED_JS = COMMON_JS + """
-let S=null,F=null,SYS=null,BUILT=false,MODAL_ACC=null,FIRED_EXPANDED=false,FILTER='ACTIVE';
+let S=null,F=null,SYS=null,BUILT=false,MODAL_ACC=null,FIRED_EXPANDED=false,FILTER='ALL';
 const FIRED_PREVIEW = 20;  // show only last 20 by default
 /* next_fire is stored UTC; show the operator their own wall clock */
 function localFire(iso){try{return new Date(iso).toLocaleTimeString('en-GB')+
