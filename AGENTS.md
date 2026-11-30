@@ -349,3 +349,28 @@ git token: never commit it - keep it in a gitignored file (keys.txt) or $GIT_TOK
 - This does not lower ngrok's floor: ngrok v3 has no region flag and auto
   picks `us` here.  A Cloudflare quick tunnel (Nairobi/Jo'burg edge) or a
   nearer paid endpoint is the only way to cut the ~1.2 s round trip.
+
+## Tunnel: link first, live latency after (2026-11-30, Freebuff)
+
+- `tunnel.sh` no longer streams the `[tunnel]`/`[app]` logs. It prints the
+  link, then runs `tunnel_latency.py watch`: one line per probe with the
+  round trip through Cloudflare, the same `/health` against the local app,
+  and a rolling p50/p95 and state, so "tunnel slow" and "app slow" are
+  distinguishable at a glance. The provider log stays in `data/tunnel/`;
+  `TUNNEL_METER=0` starts quietly and `TUNNEL_PING_INTERVAL` sets the pace.
+- New `tunnel_latency.py` (stdlib only). `./tunnel.sh latency` attaches the
+  meter to a running tunnel; `./tunnel.sh improve` measures the live link,
+  spins a throwaway quick tunnel with a candidate flag (IPv4/IPv6 edge, or
+  `--candidates "..."`), measures it the same way, and writes the winner to
+  `data/tunnel/cloudflared.flags` only when p50 drops >=10% and p95 does not
+  regress. `start_cloudflare` appends that file on the next quick-tunnel
+  start (new URL).
+- A just-created quick tunnel is often missing from the local resolver
+  (stale NXDOMAIN), so candidate probes connect to an edge anycast IP taken
+  from the running cloudflared log with the tunnel hostname as SNI; the
+  edge routes by Host header, so no DNS is needed.
+- `meter()` backgrounds the Python meter and writes `data/tunnel/meter.pid`,
+  so `./tunnel.sh stop` also stops a meter left behind.
+- Measured here (edge mba01/mba03, quic): tunnel p50 600-1200 ms, local app
+  `/health` 2-20 ms idle. `--edge-ip-version 4` was not faster in the
+  sample, so no flag was saved; IPv6 to the edge never answered.

@@ -129,9 +129,12 @@ Cloudflared is the default because its edge is reached over a much shorter
 path than ngrok's from East Africa (measured here: 12/12 fresh connections
 vs 8/12, and ~1.5 s vs up to 10.8 s for `/api/panel`). Open the printed
 `https://.../?token=...` link once - the token is kept as an HttpOnly
-cookie and dropped from the address bar. The launcher streams a live
-`[tunnel]` and `[app]` log; Ctrl-C stops watching (the tunnel keeps
-running), `./tunnel.sh stop` stops it. `./tunnel.sh ngrok` still works.
+cookie and dropped from the address bar. The launcher then prints one
+latency line per probe - round trip through the tunnel, the same request
+against the local app, and a rolling p50/p95 - so a slow link is visible
+while it happens. `Ctrl-C` stops the meter (the tunnel keeps running),
+`./tunnel.sh stop` stops the tunnel, `./tunnel.sh improve` measures and
+saves a faster cloudflared flag. `./tunnel.sh ngrok` still works.
 
 **7. Stop everything**
 
@@ -568,7 +571,9 @@ one tunnel:
 ```bash
 printf 'MT5_API_TOKEN=%s\n' "$(openssl rand -hex 24)" > keys.txt   # once
 ./run.sh
-./tunnel.sh             # cloudflared by default, live log, one-time ?token= URL
+./tunnel.sh             # cloudflared: link, then live latency per probe
+./tunnel.sh latency     # just the meter for a tunnel already running
+./tunnel.sh improve     # measure and keep the faster cloudflared flag
 # or: ./tunnel.sh ngrok | ./tunnel.sh cloudflare | ./tunnel.sh status | ./tunnel.sh stop
 ```
 
@@ -582,8 +587,20 @@ only a plain API client without the header gets `401`. The launcher
 refuses to expose the app when no token is available (override only for a
 throwaway test with `TUNNEL_ALLOW_ANONYMOUS=1`).
 
-While it runs the launcher streams `[tunnel]` lines plus the last 40 lines
-of `[app]` (scheduler/executor/news decisions). If a cloudflared is
+Instead of a log scroll, `tunnel_latency.py` probes `/health` once per
+second through the public URL and prints the round trip next to the local
+app's own answer, with a rolling p50/p95 and the `state` of the last probe
+(`ok`, or the error class). That separates "the tunnel is slow" from "the
+app is slow" at a glance; the provider log stays on disk in
+`data/tunnel/` for when something breaks, and `TUNNEL_METER=0` restores a
+quiet start. `./tunnel.sh latency` attaches the meter to a running tunnel;
+`./tunnel.sh improve` measures the live link, spins a throwaway second
+tunnel with a candidate flag (IPv4/IPv6 edge, or `--candidates`),
+remeasures the same way, and writes the winner to
+`data/tunnel/cloudflared.flags` - only when p50 drops 10% and p95 does not
+regress, and that file is appended on the next start (a new URL).
+
+If a cloudflared is
 already running it is reused rather than duplicated - Ctrl-C then stops
 watching only. Useful knobs: `NGROK_REGION=eu|ap|au|sa|jp|in`,
 `NGROK_DOMAIN=...` with `NGROK_POOLING=1` for a reserved endpoint, and
