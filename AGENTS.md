@@ -208,6 +208,27 @@ git token: never commit it - keep it in a gitignored file (keys.txt) or $GIT_TOK
   to plan rows and `pending_orders` to the response; `ci_smoke.py` fixtures
   gained a resting BUY LIMIT + SELL STOP case in both checks.
 
+## News stop-order lot (2026-11-30, Freebuff)
+
+- `front.py` (opencode's file): the STOP ORDER card has its own **LOT EACH**
+  field (`#newsStopLot`, default = the market lot, 0.01..100).  It feeds
+  `plan.lot`, which `stopexe.place_stopexe_news` writes on every BUY STOP and
+  SELL STOP, so 2 pairs at 0.02 puts 4 x 0.02 on the broker.  The shared lot
+  row is now "Lot per position" and is hidden in stop mode, so two competing
+  sizes can never disagree; the stop chips, plan row and TRADE STOPS tooltip
+  print the lot.  No mobile-dock, chart or STOP/TP send logic was touched.
+- Same card: the WINDOW chip and the tooltip used the market lead (T-5 s) even
+  though a straddle arms at `stop_lead_s`; both follow the stop lead now.
+- `news.py` docstring says `lot` is per resting stop; `ci_smoke.news_timing()`
+  asserts it (0.02 on 2 pairs) and refuses 0/-0.01/101, and the `/panel`
+  needles include `newsStopLot`.
+- Operational trap found while testing: `bridge.py` runs WITHOUT
+  `MT5_MACHINE_KEY`, so starting `app.py` WITH the key from `.env` makes each
+  process write a session the other cannot decrypt (panel reads `?` and a 0
+  balance).  Start `app.py` with the same key presence as the bridge (or via
+  `run.sh`, which starts both), otherwise re-run `account_engine.py --adopt`
+  for both slots afterwards.
+
 ## News STOP ORDER mode (2026-11-30, Freebuff)
 
 - New third size mode in the NEWS panel, between FIXED POSITIONS and FULL

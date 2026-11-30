@@ -621,6 +621,9 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   color:var(--dim);margin-bottom:2px}
 .news-sizeopt .so-grid .so-input{margin-top:0;width:100%;padding:6px 5px;
   font-size:13px}
+/* five fields (pairs, lot, gap, tp, set-at): the arming offset gets its
+   own full row instead of a lone half-width cell */
+.news-sizeopt .so-grid>span:last-child{grid-column:1/-1}
 @media(max-width:420px){.news-sizeopt .so-grid{grid-template-columns:1fr}}
 .news-quote{display:flex;gap:8px;flex-wrap:wrap;align-items:center;
   padding:0 16px 10px}
@@ -2821,7 +2824,8 @@ refresh();setInterval(refresh,600);
 let NW={open:false,acc:1,idx:0,high:true,events:[],map:{},pending:{},
         quotes:{},quotesTs:0,quotesLoading:false,
         sel:{symbol:'',lot:0.01,side:'BUY',mode:'orders',positions:1,
-             open_s:null,close_s:null,stops:1,gap_pips:8,tp_pips:15},
+             open_s:null,close_s:null,stops:1,gap_pips:8,tp_pips:15,
+             stop_lot:null},
         plans:[],plansSig:'',busy:false,timer:null,plansTs:0,key:'',retry:null,
         margin:null,marginTimer:null,spread:null,spreadTimer:null};
 function newsEvent(){return NW.events[NW.idx]||null}
@@ -3045,7 +3049,7 @@ function newsDefaultSymbol(){
     'placeholder="search the broker feed" value="'+esc(NW.sel.symbol||'')+
     '" oninput="newsPickSym()" onchange="newsPickSym()">'+
     '<datalist id="newsSymList">'+opts+'</datalist></div>'+
-   '<div class="fgroup"><label>Lot (fixed mode)</label>'+
+   '<div class="fgroup" id="newsLotWrap"><label>Lot per position</label>'+
     '<input id="newsLot" type="number" step="0.01" min="0.01" value="'+
     Number(NW.sel.lot||0.01).toFixed(2)+'" oninput="newsPickSym()"></div>'+
    '<div class="fgroup" id="newsOpenWrap"><label>Open before release (s)</label>'+
@@ -3075,6 +3079,9 @@ function newsDefaultSymbol(){
        '<span><label>PAIRS</label><input class="so-input" id="newsStopPos" type="number" '+
         'step="1" min="1" max="50" value="'+Number(NW.sel.stops||1)+'" '+
         'onfocus="newsSetMode(\\'stop_order\\')" oninput="newsPickStop()"></span>'+
+       '<span><label>LOT EACH</label><input class="so-input" id="newsStopLot" type="number" '+
+        'step="0.01" min="0.01" max="100" value="'+newsStopLot().toFixed(2)+'" '+
+        'onfocus="newsSetMode(\\'stop_order\\')" oninput="newsPickStop()"></span>'+
        '<span><label>GAP PIPS</label><input class="so-input" id="newsStopGap" type="number" '+
         'step="0.1" min="0.1" max="1000" value="'+Number(NW.sel.gap_pips||8)+'" '+
         'onfocus="newsSetMode(\\'stop_order\\')" oninput="newsPickStop()"></span>'+
@@ -3085,7 +3092,8 @@ function newsDefaultSymbol(){
         'type="number" step="0.5" min="0" max="600" '+
         'value="'+newsStopLeadS()+'" oninput="newsPickStop()"></span>'+
       '</span><span class="so-sub">'+Number(NW.sel.stops||1)+' buy stop(s) + '+
-       Number(NW.sel.stops||1)+' sell stop(s) placed T-'+newsStopLeadS()+' s, '+
+       Number(NW.sel.stops||1)+' sell stop(s) @ '+newsStopLot().toFixed(2)+
+       ' lot each, placed T-'+newsStopLeadS()+' s, '+
        Number(NW.sel.gap_pips||0).toFixed(1)+' pips apart · TP '+
        Number(NW.sel.tp_pips||0).toFixed(1)+' pips · spread-checked</span></span></div>'+
      '<div class="news-sizeopt full'+(fullOn?' on':'')+'" id="newsSizeFull" '+
@@ -3127,7 +3135,7 @@ function newsPlanSize(p){
   const mode=String(p.mode||'orders');
   if(mode==='stop_order'){
     const n=(p.buy_orders!=null?p.buy_orders:p.positions!=null?p.positions:p.orders);
-    return Number(n)+'× BUY+SELL · gap '+
+    return Number(n)+'× BUY+SELL @ '+Number(p.lot||0).toFixed(2)+' · gap '+
       Number(p.gap_pips||0).toFixed(1)+'p · TP '+
       Number(p.tp_pips||0).toFixed(1)+'p'
   }
@@ -3150,9 +3158,10 @@ function newsPickSym(){
   if(NW.sel.mode==='stop_order')newsRefreshSpread()
 }
 function newsPickStop(){
-  const n=$id('newsStopPos'),g=$id('newsStopGap'),t=$id('newsStopTp'),
-    l=$id('newsStopLead');
+  const n=$id('newsStopPos'),v=$id('newsStopLot'),g=$id('newsStopGap'),
+    t=$id('newsStopTp'),l=$id('newsStopLead');
   if(n)NW.sel.stops=Math.max(1,Math.min(50,parseInt(n.value,10)||1));
+  if(v)NW.sel.stop_lot=Math.max(0.01,Math.min(100,parseFloat(v.value)||0.01));
   if(g)NW.sel.gap_pips=Math.max(0.1,Math.min(1000,parseFloat(g.value)||0.1));
   if(t)NW.sel.tp_pips=Math.max(0,Math.min(5000,parseFloat(t.value)||0));
   if(l)NW.sel.stop_lead=Math.max(0,Math.min(600,parseFloat(l.value)||0));
@@ -3168,6 +3177,14 @@ function newsLagS(){const v=NW.sel.close_s;
    the print lands.  Default matches news.STOP_LEAD_S. */
 function newsStopLeadS(){const v=NW.sel.stop_lead;
   return (v==null||v===''||!isFinite(Number(v)))?5:Math.max(0,Math.min(600,Number(v)))}
+/* Lot per resting stop in STOP ORDER mode.  Its own field, defaulting to
+   the market lot: a straddle often wants a different size than the market
+   entry beside it, and news.stopexe sends exactly this lot on every leg. */
+function newsStopLot(){
+  const v=NW.sel.stop_lot,l=Number(NW.sel.lot);
+  const n=(v==null||v===''||!isFinite(Number(v)))?l:Number(v);
+  return (!isFinite(n)||n<=0)?0.01:Math.min(100,Number(n))
+}
 function newsPaintWindow(){const w=$id('newsWin');
   if(w)w.textContent=(NW.sel.mode==='stop_order'
     ?'stops T-'+newsStopLeadS()+'s':'T-'+newsLeadS()+'s')+
@@ -3197,8 +3214,9 @@ function newsPaintMode(){
   const max=$id('newsMax');if(max)max.innerHTML=newsMarginText();
   /* The market entry's lead is not what governs a straddle: STOP ORDER has
      its own SET field inside the card, so hide the market one in that mode. */
-  const ow=$id('newsOpenWrap');
+  const ow=$id('newsOpenWrap'),lw=$id('newsLotWrap');
   if(ow)ow.style.display=(NW.sel.mode==='stop_order')?'none':'';
+  if(lw)lw.style.display=(NW.sel.mode==='stop_order')?'none':'';
   newsPaintWindow();
   newsPaintTradeBtn()
 }
@@ -3280,10 +3298,11 @@ function newsPaintQuote(){
     '<span class="chip">SPREAD <b>'+esc(spr)+'</b></span>'+
     '<span class="chip">SIDE <b>'+esc(stop?'BUY+SELL':NW.sel.side)+'</b></span>'+
     '<span class="chip">SIZE <b>'+esc(size)+'</b></span>'+
-    (stop?'<span class="chip">GAP <b>'+Number(NW.sel.gap_pips||0).toFixed(1)+'p</b></span>'+
+    (stop?'<span class="chip">LOT <b>'+newsStopLot().toFixed(2)+'</b></span>'+
+      '<span class="chip">GAP <b>'+Number(NW.sel.gap_pips||0).toFixed(1)+'p</b></span>'+
       '<span class="chip">TP <b>'+Number(NW.sel.tp_pips||0).toFixed(1)+'p</b></span>'+
       newsSpreadChip():'')+
-    '<span class="chip">WINDOW <b>T-'+newsLeadS()+'s → T+'+
+    '<span class="chip">WINDOW <b>T-'+(stop?newsStopLeadS():newsLeadS())+'s → T+'+
     newsLagS()+'s</b></span>'+
     '<span class="mut" style="font-size:10px">'+esc(NW.qsrc||'')+'</span>';
   newsPaintTradeBtn()
@@ -3295,9 +3314,10 @@ function newsPaintTradeBtn(){
     ('TRADE '+NW.sel.side+' '+
      (fm?newsAutoLabel():('x'+Number(NW.sel.positions||1))));
   b.classList.toggle('fm',fm);
-  const lead=newsLeadS(),lag=newsLagS();
+  const lead=stop?newsStopLeadS():newsLeadS(),lag=newsLagS();
   b.title=stop?('STOP ORDER: arms ' +Number(NW.sel.stops||1)+' BUY STOP(S) + '+
-    Number(NW.sel.stops||1)+' SELL STOP(S) at T-'+lead+' s, '+Number(NW.sel.gap_pips||0).toFixed(1)+
+    Number(NW.sel.stops||1)+' SELL STOP(S) @ '+newsStopLot().toFixed(2)+
+    ' lot each at T-'+lead+' s, '+Number(NW.sel.gap_pips||0).toFixed(1)+
     ' pips apart across both levels, TP '+Number(NW.sel.tp_pips||0).toFixed(1)+
     ' pips; the probe widens the gap if the live spread is wider. Mandatory close/delete at T+'+lag+' s')
     :(fm?('FULL MARGIN: splits the whole free margin across up to 5 large step-aligned positions plus smaller top-ups in the same batch, opens at T-'+lead+' s, mandatory close at T+'+lag+' s')
@@ -3317,7 +3337,7 @@ async function newsTrade(){
   const stopMode=NW.sel.mode==='stop_order';
   try{
     const j=await post('/api/news/plan',{account:NW.acc,symbol:NW.sel.symbol,
-      lot:parseFloat(NW.sel.lot),side:NW.sel.side,mode:NW.sel.mode,
+      lot:stopMode?newsStopLot():parseFloat(NW.sel.lot),side:NW.sel.side,mode:NW.sel.mode,
       positions:Number(stopMode?NW.sel.stops:NW.sel.positions||1),
       gap_pips:stopMode?Number(NW.sel.gap_pips||0):undefined,
       tp_pips:stopMode?Number(NW.sel.tp_pips||0):undefined,

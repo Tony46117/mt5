@@ -986,11 +986,12 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
     can be set to rest 30 s out while market entries stay at T-5 s.
 
     `mode="stop_order"` uses stopexe: `positions` is the number of
-    straddles (N buy stops + N sell stops), `gap_pips` is the price distance
-    between the buy and sell stop levels (the broker probe widens it when
-    the live spread demands it), and `tp_pips` sets each leg's take profit
-    (0 = none).  Both sides are always armed together, so the single-side
-    rule does not apply to this mode.
+    straddles (N buy stops + N sell stops), `lot` is the volume of EVERY
+    resting stop (so 2 pairs at 0.02 lot puts 4 x 0.02 on the broker),
+    `gap_pips` is the price distance between the buy and sell stop levels
+    (the broker probe widens it when the live spread demands it), and
+    `tp_pips` sets each leg's take profit (0 = none).  Both sides are always
+    armed together, so the single-side rule does not apply to this mode.
     """
     _load()
     account = int(account)
