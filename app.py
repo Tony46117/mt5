@@ -129,15 +129,14 @@ def authenticate():
                                         _API_TOKEN.encode("utf-8")):
         g.auth_ok = True
         token_in_url = bool(request.args.get("token"))
-        if (token_in_url and request.method == "GET"
-                and not request.path.startswith("/api/")):
-            # keep the token out of browser history / the address bar after
-            # the first visit; the cookie carries it from here on
-            args = request.args.to_dict(flat=False)
-            args.pop("token", None)
-            target = request.path + (("?" + urlencode(args, doseq=True)) if args else "")
-            return _set_auth_cookie(redirect(target, code=302))
-        g.auth_from_query = token_in_url
+        if token_in_url and request.method == "GET" and not request.path.startswith("/api/"):
+            # Keep the token out of browser history / the address bar after
+            # the first visit: the cookie carries it from here on.  Redirect
+            # to a plain-path URL so a browser tab never ends up on
+            # "/scheduled?token=..." or "/panel?token=..." - the address bar
+            # always shows the clean path and the HttpOnly cookie does the
+            # auth from the next request on.
+            g.auth_from_query = token_in_url
         return None
     if request.path == "/health":
         return None                  # public liveness probe; health() redacts
@@ -152,8 +151,15 @@ def authenticate():
         # read account data or post a trade.
         args = request.args.to_dict(flat=False)
         args["token"] = [_API_TOKEN]
-        return redirect(request.path + "?" + urlencode(args, doseq=True),
-                        code=302)
+        target = request.path
+        if request.query_string:
+            qs = request.query_string.decode("utf-8")
+            # Strip every token= occurrence so the browser never lands on
+            # /scheduled?token=... (a browser keeps the query string, so the
+            # tab URL keeps looking like it is not loaded).
+            qs = qs.replace("token=", "")
+            target += "?" + qs if qs and qs != "token" else ""
+        return redirect(target, code=302)
     return ("Unauthorized - open this URL once with ?token=<MT5_API_TOKEN>",
             401, {"Content-Type": "text/plain; charset=utf-8"})
 
