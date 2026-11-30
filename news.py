@@ -58,6 +58,14 @@ CLOSE_LAG_S = 21.0
 # 1 s .. 1 h after it.
 OPEN_LEAD_MIN_S = 0.0
 OPEN_LEAD_MAX_S = 600.0
+# STOP ORDER mode arms its bracket at its OWN offset, `stop_lead_s` seconds
+# before the release, instead of inheriting the market entry's lead: a
+# straddle only has to be resting when the print lands, and the operator sets
+# that moment explicitly (0 s = arm exactly at the release).  The panel sends
+# `stop_before_s`; a plan saved before this split keeps its old open_lead_s.
+STOP_LEAD_S = 5.0
+STOP_LEAD_MIN_S = 0.0
+STOP_LEAD_MAX_S = 600.0
 # STOP ORDER mode: buy stops + sell stops armed together at the entry time,
 # `gap_pips` apart across both levels.  The broker probe's spread guard
 # widens a gap that would sit inside the live spread.
@@ -92,6 +100,23 @@ def _window(plan: dict) -> tuple[float, float]:
     lead = min(OPEN_LEAD_MAX_S, max(OPEN_LEAD_MIN_S, lead))
     lag = min(CLOSE_LAG_MAX_S, max(CLOSE_LAG_MIN_S, lag))
     return lead, lag
+
+
+def _arm_lead(plan: dict) -> float:
+    """Seconds before the release this plan's entry is actually sent.
+
+    A STOP ORDER plan carries its own `stop_lead_s`; every other mode uses
+    `open_lead_s`.  A legacy stop plan saved before the split falls back to
+    its own `open_lead_s`, never to an unrelated default.
+    """
+    if str(plan.get("mode", "")) == "stop_order":
+        raw = plan.get("stop_lead_s")
+        if raw is None:
+            raw = plan.get("open_lead_s")
+        lead = _num(raw, STOP_LEAD_S)
+        return min(STOP_LEAD_MAX_S, max(STOP_LEAD_MIN_S, lead))
+    lead, _lag = _window(plan)
+    return lead
 
 
 WEEK_S = 7 * 86400
@@ -521,6 +546,8 @@ def _public(plan: dict) -> dict:
         "closer": True,
         "open_lead_s": _num(plan.get("open_lead_s"), OPEN_LEAD_S),
         "close_lag_s": _num(plan.get("close_lag_s"), CLOSE_LAG_S),
+        "stop_lead_s": _num(plan.get("stop_lead_s"), STOP_LEAD_S)
+                       if str(plan.get("mode", "")) == "stop_order" else None,
         "event_ms": plan["event_ms"],
         "event": plan["event"],
         "open_ms": plan["open_ms"],
@@ -629,6 +656,15 @@ def _load() -> None:
                           max(CLOSE_LAG_MIN_S,
                               _num(row.get("close_lag_s"), CLOSE_LAG_S)))
                 row["open_lead_s"], row["close_lag_s"] = lead, lag
+                if str(row.get("mode", "")) == "stop_order":
+                    # A stop plan saved before the dedicated offset existed
+                    # keeps the timing it was created with.
+                    if row.get("stop_lead_s") is None:
+                        row["stop_lead_s"] = lead
+                    lead = min(STOP_LEAD_MAX_S,
+                               max(STOP_LEAD_MIN_S,
+                                   _num(row["stop_lead_s"], lead)))
+                    row["stop_lead_s"] = lead
                 row["open_ms"] = event_ms - int(round(lead * 1000))
                 row["close_ms"] = event_ms + int(round(lag * 1000))
             except (KeyError, TypeError, ValueError):
@@ -661,7 +697,7 @@ def _run(pid: str, cancel: threading.Event) -> None:
     if not plan:
         return
     event_ts = plan["event_ms"] / 1000.0
-    lead, _lag = _window(plan)
+    lead = _arm_lead(plan)
     open_at = event_ts - lead
     try:
         if plan.get("fired_ms") or plan.get("fire_started_ms"):
@@ -927,6 +963,7 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
                mode: str, positions: int, event: dict,
                open_lead_s: float | None = None,
                close_lag_s: float | None = None,
+               stop_lead_s: float | None = None,
                gap_pips: float | None = None,
                tp_pips: float | None = None,
                sl_pips: float | None = None) -> dict:
@@ -943,6 +980,10 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
     margin and split across up to five step-aligned positions.  Only one
     side may be live on an
     account at a time - a BUY plan blocks a SELL plan until it closes.
+
+    `stop_lead_s` is the STOP ORDER bracket's own arming offset (seconds
+    before the release); it is independent of `open_lead_s`, so a straddle
+    can be set to rest 30 s out while market entries stay at T-5 s.
 
     `mode="stop_order"` uses stopexe: `positions` is the number of
     straddles (N buy stops + N sell stops), `gap_pips` is the price distance
@@ -997,6 +1038,16 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
     if not CLOSE_LAG_MIN_S <= lag <= CLOSE_LAG_MAX_S:
         raise ValueError(f"close after release must be {CLOSE_LAG_MIN_S:g}"
                          f"..{CLOSE_LAG_MAX_S:g} s (got {lag:g})")
+    stop_lead = None
+    if mode == "stop_order":
+        stop_lead = STOP_LEAD_S if stop_lead_s is None else float(stop_lead_s)
+        if not STOP_LEAD_MIN_S <= stop_lead <= STOP_LEAD_MAX_S:
+            raise ValueError(
+                f"stops must be set {STOP_LEAD_MIN_S:g}.."
+                f"{STOP_LEAD_MAX_S:g} s before the release (got {stop_lead:g})")
+    # The moment this plan actually starts sending is the stop lead for a
+    # straddle and the open lead otherwise - the guard below and open_ms
+    # must both be derived from the same number.
     ms = _event_ms(event.get("dt_ms", event.get("dt")))
     if ms is None:
         raise ValueError("event needs a release time")
@@ -1004,7 +1055,8 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
     # Bound by THIS plan's entry offset, not the close lag: an event whose
     # entry time already passed would otherwise arm, fire immediately and be
     # flat seconds later - a guaranteed loss, not a news trade.
-    if ms <= now - int(lead * 1000):
+    eff_lead = stop_lead if stop_lead is not None else lead
+    if ms <= now - int(eff_lead * 1000):
         raise ValueError("that release is already over - slide to the next one")
     with _plans_lock:
         for other in _plans.values():
@@ -1048,7 +1100,9 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
         },
         "open_lead_s": round(lead, 3),
         "close_lag_s": round(lag, 3),
-        "open_ms": ms - int(round(lead * 1000)),
+        "stop_lead_s": (round(stop_lead, 3)
+                        if stop_lead is not None else None),
+        "open_ms": ms - int(round(eff_lead * 1000)),
         "close_ms": ms + int(round(lag * 1000)),
         "status": "scheduled",
         "detail": "",

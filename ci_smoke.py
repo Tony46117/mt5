@@ -177,6 +177,23 @@ def news_timing() -> None:
             except ValueError:
                 continue
             raise AssertionError(f"{bad} must be refused")
+
+        # A STOP ORDER plan arms at its OWN offset: the straddle rests
+        # `stop_lead_s` seconds before the release no matter what the market
+        # entry's lead is, and open_ms follows the stop lead (2026-11-30).
+        srow = news.plan_event(1, "XAUUSD", 0.01, "BUY", "stop_order", 2,
+                               {"dt_ms": far}, stop_lead_s=37, gap_pips=8)
+        assert srow["stop_lead_s"] == 37.0, srow
+        assert srow["open_ms"] == far - 37000, srow
+        assert srow["open_lead_s"] == news.OPEN_LEAD_S, srow
+        assert news._arm_lead(srow) == 37.0, srow
+        for bad in ({"stop_lead_s": -1}, {"stop_lead_s": 601}):
+            try:
+                news.plan_event(1, "XAUUSD", 0.01, "BUY", "stop_order", 2,
+                                {"dt_ms": far}, **bad)
+            except ValueError:
+                continue
+            raise AssertionError(f"stop order {bad} must be refused")
     finally:
         news._plans.clear()
         news._plans.update(saved[2])
@@ -1304,7 +1321,8 @@ def main() -> int:
 
         try:
             news_timing()
-            print("OK   news      <- opens T-5 s, mandatory close T+21 s, "
+            print("OK   news      <- opens T-5 s (stops at their own lead), "
+                  "mandatory close T+21 s, "
                   "closer verifies and retries")
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"news timing: {exc}")

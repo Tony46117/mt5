@@ -245,3 +245,23 @@ git token: never commit it - keep it in a gitignored file (keys.txt) or $GIT_TOK
   the EA deletes each `exec_in.*.txt` and `exec_out.csv` is not durable.
 - Killing this app cannot stop that other session; the login itself has to be
   changed/killed at the broker, then re-saved here.
+
+## Stop-order arming time (2026-11-30, Freebuff)
+
+- A STOP ORDER news plan armed `open_lead_s` seconds before the release -
+  the market entry's lead, default 5 s.  That is why the bracket appeared
+  "some seconds early": the straddle had no offset of its own.
+- `news.py`: `stop_lead_s` (0..600 s, default 5 s) is now per plan and
+  independent of `open_lead_s`; `_arm_lead()` decides when the entry thread
+  wakes, `open_ms` is derived from it, and the "release already over" guard
+  uses it.  A plan saved before the split falls back to its own
+  `open_lead_s`, so old plans keep the timing they were created with.
+- `app.py`: `/api/news/plan` accepts `stop_before_s` / `stop_lead_s`
+  (`_stop_lead`), passes it to `news.plan_event`, and the arm message says
+  "stops set at T-x s".
+- `front.py`: the STOP ORDER card has a **SET (s BEFORE)** field (2x2 grid
+  now), it is sent as `stop_before_s`, the market "Open before release"
+  field is hidden in that mode, and plan chips/clocks use `newsPlanLead()`
+  so they show the offset the plan actually uses.
+- `ci_smoke.py`: `news_timing()` asserts a stop plan's `stop_lead_s` drives
+  `open_ms` / `_arm_lead` and that -1 s and 601 s are refused.

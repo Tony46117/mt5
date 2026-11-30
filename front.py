@@ -615,7 +615,7 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
 .news-sizeopt.stop.on .so-top{color:#fff}
 .news-sizeopt.stop.on .so-dot{background:#ffc44d;border-color:#ffc44d;
   box-shadow:0 0 10px #ffc44d}
-.news-sizeopt .so-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+.news-sizeopt .so-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
   gap:5px;margin-top:2px}
 .news-sizeopt .so-grid label{display:block;font-size:8px;letter-spacing:1.1px;
   color:var(--dim);margin-bottom:2px}
@@ -3048,7 +3048,7 @@ function newsDefaultSymbol(){
    '<div class="fgroup"><label>Lot (fixed mode)</label>'+
     '<input id="newsLot" type="number" step="0.01" min="0.01" value="'+
     Number(NW.sel.lot||0.01).toFixed(2)+'" oninput="newsPickSym()"></div>'+
-   '<div class="fgroup"><label>Open before release (s)</label>'+
+   '<div class="fgroup" id="newsOpenWrap"><label>Open before release (s)</label>'+
     '<input id="newsOpenS" type="number" step="0.5" min="0" max="600" value="'+
     newsLeadS()+'" oninput="newsPickTiming()"></div>'+
    '<div class="fgroup"><label>Close after release (s)</label>'+
@@ -3081,8 +3081,11 @@ function newsDefaultSymbol(){
        '<span><label>TP PIPS</label><input class="so-input" id="newsStopTp" type="number" '+
         'step="0.1" min="0" max="5000" value="'+Number(NW.sel.tp_pips||0)+'" '+
         'onfocus="newsSetMode(\\'stop_order\\')" oninput="newsPickStop()"></span>'+
+       '<span><label>SET (s BEFORE)</label><input class="so-input" id="newsStopLead" '+
+        'type="number" step="0.5" min="0" max="600" '+
+        'value="'+newsStopLeadS()+'" oninput="newsPickStop()"></span>'+
       '</span><span class="so-sub">'+Number(NW.sel.stops||1)+' buy stop(s) + '+
-       Number(NW.sel.stops||1)+' sell stop(s) at the same levels, '+
+       Number(NW.sel.stops||1)+' sell stop(s) placed T-'+newsStopLeadS()+' s, '+
        Number(NW.sel.gap_pips||0).toFixed(1)+' pips apart · TP '+
        Number(NW.sel.tp_pips||0).toFixed(1)+' pips · spread-checked</span></span></div>'+
      '<div class="news-sizeopt full'+(fullOn?' on':'')+'" id="newsSizeFull" '+
@@ -3147,10 +3150,12 @@ function newsPickSym(){
   if(NW.sel.mode==='stop_order')newsRefreshSpread()
 }
 function newsPickStop(){
-  const n=$id('newsStopPos'),g=$id('newsStopGap'),t=$id('newsStopTp');
+  const n=$id('newsStopPos'),g=$id('newsStopGap'),t=$id('newsStopTp'),
+    l=$id('newsStopLead');
   if(n)NW.sel.stops=Math.max(1,Math.min(50,parseInt(n.value,10)||1));
   if(g)NW.sel.gap_pips=Math.max(0.1,Math.min(1000,parseFloat(g.value)||0.1));
   if(t)NW.sel.tp_pips=Math.max(0,Math.min(5000,parseFloat(t.value)||0));
+  if(l)NW.sel.stop_lead=Math.max(0,Math.min(600,parseFloat(l.value)||0));
   NW.sel.mode='stop_order';
   newsPaintMode();newsPaintQuote();newsRefreshSpread()
 }
@@ -3158,8 +3163,15 @@ function newsLeadS(){const v=NW.sel.open_s;
   return (v==null||v===''||!isFinite(Number(v)))?5:Math.max(0,Number(v))}
 function newsLagS(){const v=NW.sel.close_s;
   return (v==null||v===''||!isFinite(Number(v)))?21:Math.max(1,Number(v))}
+/* Seconds before the release a STOP ORDER bracket is armed.  Its own
+   offset, not the market entry's: a straddle only needs to be resting when
+   the print lands.  Default matches news.STOP_LEAD_S. */
+function newsStopLeadS(){const v=NW.sel.stop_lead;
+  return (v==null||v===''||!isFinite(Number(v)))?5:Math.max(0,Math.min(600,Number(v)))}
 function newsPaintWindow(){const w=$id('newsWin');
-  if(w)w.textContent='T-'+newsLeadS()+'s → T+'+newsLagS()+'s'}
+  if(w)w.textContent=(NW.sel.mode==='stop_order'
+    ?'stops T-'+newsStopLeadS()+'s':'T-'+newsLeadS()+'s')+
+    ' → T+'+newsLagS()+'s'}
 function newsPickTiming(){
   const o=$id('newsOpenS'),c=$id('newsCloseS');
   if(o)NW.sel.open_s=Math.max(0,Math.min(600,parseFloat(o.value)||0));
@@ -3183,6 +3195,11 @@ function newsPaintMode(){
   if(full)full.classList.toggle('on',NW.sel.mode==='full_margin');
   if(stop)stop.classList.toggle('on',NW.sel.mode==='stop_order');
   const max=$id('newsMax');if(max)max.innerHTML=newsMarginText();
+  /* The market entry's lead is not what governs a straddle: STOP ORDER has
+     its own SET field inside the card, so hide the market one in that mode. */
+  const ow=$id('newsOpenWrap');
+  if(ow)ow.style.display=(NW.sel.mode==='stop_order')?'none':'';
+  newsPaintWindow();
   newsPaintTradeBtn()
 }
 function newsSetSide(s){
@@ -3304,6 +3321,7 @@ async function newsTrade(){
       positions:Number(stopMode?NW.sel.stops:NW.sel.positions||1),
       gap_pips:stopMode?Number(NW.sel.gap_pips||0):undefined,
       tp_pips:stopMode?Number(NW.sel.tp_pips||0):undefined,
+      stop_before_s:stopMode?newsStopLeadS():undefined,
       open_before_s:newsLeadS(),close_after_s:newsLagS(),
       event:{dt:e.dt,dt_ms:e.dt_ms,currency:e.currency,
       impact:e.impact,title:e.title,forecast:e.forecast,previous:e.previous,
@@ -3327,9 +3345,13 @@ async function newsLoadPlans(){
    will use (open_ms / close_ms), so the operator can check a plan against
    the offsets they set instead of trusting the T-5s chips.  The event time
    on this row is local too - the UTC copy lives in the event card above. */
+function newsPlanLead(p){
+  if(String(p.mode||'')==='stop_order'&&p.stop_lead_s!=null)
+    return Number(p.stop_lead_s);
+  return Number(p.open_lead_s!=null?p.open_lead_s:5)}
 function newsPlanClock(p){
   const ev=Number(p.event_ms||0);if(!ev)return '';
-  const lead=Number(p.open_lead_s!=null?p.open_lead_s:5);
+  const lead=newsPlanLead(p);
   const lag=Number(p.close_lag_s!=null?p.close_lag_s:21);
   const openMs=Number(p.open_ms!=null?p.open_ms:ev-lead*1000);
   const closeMs=Number(p.close_ms!=null?p.close_ms:ev+lag*1000);
@@ -3344,7 +3366,9 @@ function newsPaintPlans(){
   });
   if(!rows.length){
     box.innerHTML='<span class="mut" style="font-size:10px">no news trade '+
-      'armed - TRADE opens the selected release at T-'+newsLeadS()+
+      'armed - TRADE '+(NW.sel.mode==='stop_order'?'arms the stops at T-':
+        'opens the selected release at T-')+
+      (NW.sel.mode==='stop_order'?newsStopLeadS():newsLeadS())+
       ' s and closes at T+'+newsLagS()+' s</span>';
     return
   }
@@ -3362,7 +3386,7 @@ function newsPaintPlans(){
       '<span class="side '+esc(side)+'">'+esc(side)+'</span>'+
       '<span class="mut">'+esc(size)+'</span>'+
       '<span class="mut">'+esc(t.toLocaleTimeString('en-GB'))+'</span>'+
-      '<span class="chip">T-'+Number(p.open_lead_s!=null?p.open_lead_s:5)+
+      '<span class="chip">T-'+newsPlanLead(p)+
       's → T+'+Number(p.close_lag_s!=null?p.close_lag_s:21)+'s</span>'+
       '<span class="mono" style="font-size:10px">'+esc(newsPlanClock(p))+'</span>'+
       '<span class="mut" style="flex:1;min-width:110px;overflow:hidden;'+
@@ -3888,7 +3912,7 @@ function newsOpenClose(p){
   const ev=Number(p.event_ms||0),blank={exec_h:'',exec_m:'',exec_s:'',
     close_h:'',close_m:'',close_s:'',exec_utc:'',close_utc:''};
   if(!ev)return blank;
-  const lead=Number(p.open_lead_s!=null?p.open_lead_s:5);
+  const lead=newsPlanLead(p);
   const lag=Number(p.close_lag_s!=null?p.close_lag_s:21);
   const o=new Date(Number(p.open_ms!=null?p.open_ms:ev-lead*1000));
   const c=new Date(Number(p.close_ms!=null?p.close_ms:ev+lag*1000));

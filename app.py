@@ -642,6 +642,19 @@ def _plan_offsets(d: dict) -> tuple[float | None, float | None]:
     return lead, lag
 
 
+def _stop_lead(d: dict) -> float | None:
+    """Seconds before the release a STOP ORDER bracket is armed.
+
+    None keeps the news default; the range check lives in
+    news.plan_event so every caller gets the same one.
+    """
+    try:
+        raw = d.get("stop_before_s", d.get("stop_lead_s"))
+        return None if raw in (None, "") else float(raw)
+    except (TypeError, ValueError):
+        raise ValueError("bad stop-order arming time (seconds)")
+
+
 def _ok(payload: dict | None = None):
 
     j = {"ok": True}
@@ -1198,6 +1211,7 @@ def api_news_plan():
             return _fail("bad stop gap / TP / SL (pips)")
     try:
         open_lead_s, close_lag_s = _plan_offsets(d)
+        stop_lead_s = _stop_lead(d) if mode == "stop_order" else None
     except ValueError as exc:
         return _fail(str(exc))
     event = d.get("event") or {}
@@ -1261,6 +1275,7 @@ def api_news_plan():
                                    positions, event,
                                    open_lead_s=open_lead_s,
                                    close_lag_s=close_lag_s,
+                                   stop_lead_s=stop_lead_s,
                                    gap_pips=gap_pips,
                                    tp_pips=tp_pips,
                                    sl_pips=sl_pips)
@@ -1280,10 +1295,15 @@ def api_news_plan():
         size = f"{plan['positions']}x{plan['lot']:g}"
     lead = float(plan.get("open_lead_s", 5.0))
     lag = float(plan.get("close_lag_s", 21.0))
+    if plan["mode"] == "stop_order":
+        arm = float(plan.get("stop_lead_s") or 0.0)
+        when = f"stops set at T-{arm:g} s"
+    else:
+        when = f"entry at T-{lead:g} s"
     return _ok({"plan": plan,
                 "detail": f"news plan #{plan['id']} armed for {plan['symbol']} "
                           f"{plan['side']} {size} at {at:%H:%M:%S} UTC "
-                          f"(T-{lead:g} s) - closer ON at T+{lag:g} s"})
+                          f"({when}) - closer ON at T+{lag:g} s"})
 
 
 @app.post("/api/news/cancel")
