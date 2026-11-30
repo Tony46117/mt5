@@ -59,6 +59,99 @@ see [Configure accounts](#configure-accounts). `make help` lists every
 shortcut (`setup`, `run`, `stop`, `docker`, `logs`, `shell`, `down`,
 `wipe`).
 
+## Set up on any computer, step by step
+
+Works on Windows, macOS and Linux on an x86_64 CPU. MT5 itself is Windows
+software; the container supplies Wine and a headless X server, which is why
+no Windows desktop is needed. Pick one path: **A** is the shortest, **B**
+is fastest to trade on.
+
+**1. Install the runtime**
+
+- Windows: Docker Desktop with the WSL2 backend, then use Git Bash or WSL.
+- macOS: Docker Desktop. On Apple Silicon enable "Use Rosetta for
+  x86/amd64 emulation" (the image is `linux/amd64`, so it runs emulated).
+- Linux: Docker or Podman (preferred on Fedora/RHEL), or Wine 9+ for the
+  native path.
+
+You also need an MT5 broker account pair - demo accounts are enough, and
+HFM demo with `XAUUSD247` is the tested configuration.
+
+**2. Get the code**
+
+```bash
+git clone https://github.com/Tony46117/mt5.git && cd mt5
+```
+
+**3. Start the stack**
+
+```bash
+# A. container - any OS
+docker compose up --build        # or: make docker
+
+# B. Linux native - needs Wine
+bash install.sh                  # one-time: packages, Wine, MT5, venv, EA
+bash run.sh                      # or: make run
+```
+
+The container's first boot installs MT5 into the `mt5-data` volume (2-5
+minutes); later boots take seconds. Then open <http://localhost:8000>.
+
+**4. Connect your accounts**
+
+Log into each terminal from the web panel (adopted within about a second),
+or seed `acc.env` / `python session.py` first - see
+[Configure accounts](#configure-accounts). Keep `MT5_MACHINE_KEY` stable
+(`make docker` generates one in `.env`); changing it makes the stored
+session unreadable.
+
+**5. Put a password on the panel**
+
+Do this before exposing anything. The app reads the token from the
+environment, else from the gitignored `keys.txt`:
+
+```bash
+printf 'MT5_API_TOKEN=%s\n' "$(openssl rand -hex 24)" > keys.txt
+chmod 600 keys.txt
+```
+
+Restart the stack so `app.py` picks it up. On the container path the file
+lives inside the image, so instead put the same line in `.env`
+(`MT5_API_TOKEN=...`) and start with `docker compose up -d`.
+
+**6. Reach it from your phone or another network**
+
+```bash
+./tunnel.sh          # cloudflared; prints the one-time ?token= URL
+```
+
+Cloudflared is the default because its edge is reached over a much shorter
+path than ngrok's from East Africa (measured here: 12/12 fresh connections
+vs 8/12, and ~1.5 s vs up to 10.8 s for `/api/panel`). Open the printed
+`https://.../?token=...` link once - the token is kept as an HttpOnly
+cookie and dropped from the address bar. The launcher streams a live
+`[tunnel]` and `[app]` log; Ctrl-C stops watching (the tunnel keeps
+running), `./tunnel.sh stop` stops it. `./tunnel.sh ngrok` still works.
+
+**7. Stop everything**
+
+```bash
+bash run.sh stop            # native
+./tunnel.sh stop            # tunnel
+docker compose down         # container (add -v only to wipe state)
+```
+
+**Check it worked**
+
+```bash
+curl -s http://localhost:8000/health
+curl -s -H "X-API-Token: $(sed -n 's/^MT5_API_TOKEN=//p' keys.txt | head -1)" \
+  http://localhost:8000/api/panel | head -c 200
+```
+
+The first must report `"status":"healthy"`; the second must return account
+JSON. Without the header the API answers `401` once the token is set.
+
 ## What it does
 
 - Boots two MT5 terminals concurrently, auto-logged into the stored
@@ -449,7 +542,7 @@ python monitor.py                                  # live dual-account book
 | `MT5_NO_LAUNCH_JITTER` | unset | Set to `1` to disable anti-detect launch jitter |
 | `MT5_RUN_KEEP_TERMINALS` | unset | Set to `1` so `run.sh` Ctrl+C keeps terminals running |
 | `MT5_CORS_ORIGIN` | unset | Exact origin allowed to call the API cross-origin (see Security) |
-| `MT5_API_TOKEN` | unset | Require this bearer token on every page/API call (`Authorization: Bearer`, `X-API-Token`, `?token=` or the cookie set by the first browser visit). `/health` stays reachable but redacts account details |
+| `MT5_API_TOKEN` | `keys.txt` | Require this bearer token on every page/API call (`Authorization: Bearer`, `X-API-Token`, `?token=` or the cookie set by the first browser visit). When unset, `app.py`, `ci_smoke.py` and `tunnel.sh` read it from the gitignored `keys.txt`. `/health` stays reachable but redacts account details |
 | `MT5_WEB_HOST` / `MT5_WEB_PORT` | `127.0.0.1` / `8000` | Web panel bind address |
 | `MT5_WEB_THREADS` | `32` | Waitress worker threads; raise it if execution calls starve the polls |
 | `MT5_WEB_CONNECTION_LIMIT` | `256` | Maximum accepted connections |
@@ -467,25 +560,34 @@ The web panel is **unauthenticated unless `MT5_API_TOKEN` is set**. Every
 - cross-origin requests are refused. Set `MT5_CORS_ORIGIN` to one exact
   origin only if an external dashboard genuinely needs it - never `*`.
 
-### Remote access (ngrok / Cloudflare)
+### Remote access (Cloudflare / ngrok)
 
-Start the app with a token, then launch one tunnel:
+Put the token where both the app and the launcher can read it, then start
+one tunnel:
 
 ```bash
-export MT5_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+printf 'MT5_API_TOKEN=%s\n' "$(openssl rand -hex 24)" > keys.txt   # once
 ./run.sh
-./tunnel.sh auto        # ngrok if configured, else cloudflared
+./tunnel.sh             # cloudflared by default, live log, one-time ?token= URL
 # or: ./tunnel.sh ngrok | ./tunnel.sh cloudflare | ./tunnel.sh status | ./tunnel.sh stop
 ```
 
-Open the printed `https://.../?token=...` once on the phone; the token is
-stored as an HttpOnly cookie and removed from the address bar. The
-launcher refuses to expose the app when `MT5_API_TOKEN` is unset (override
-only for a throwaway test with `TUNNEL_ALLOW_ANONYMOUS=1`). Useful knobs:
-`NGROK_REGION=eu|ap|au|sa|jp|in`, `NGROK_DOMAIN=...` with
-`NGROK_POOLING=1` for a reserved endpoint, and `CF_TUNNEL_TOKEN` /
-`CF_TUNNEL_NAME` + `CF_HOSTNAME` for a named Cloudflare tunnel. Logs and
-pid files live in `data/tunnel/`.
+`app.py`, `ci_smoke.py` and `tunnel.sh` all read `keys.txt` (the environment
+wins), so a hand-started app and the launcher can never disagree about
+whether the gate is on. Open the printed `https://.../?token=...` once on
+the phone; the token is stored as an HttpOnly cookie and removed from the
+address bar. The launcher refuses to expose the app when no token is
+available (override only for a throwaway test with
+`TUNNEL_ALLOW_ANONYMOUS=1`).
+
+While it runs the launcher streams `[tunnel]` lines plus the last 40 lines
+of `[app]` (scheduler/executor/news decisions). If a cloudflared is
+already running it is reused rather than duplicated - Ctrl-C then stops
+watching only. Useful knobs: `NGROK_REGION=eu|ap|au|sa|jp|in`,
+`NGROK_DOMAIN=...` with `NGROK_POOLING=1` for a reserved endpoint, and
+`CF_TUNNEL_TOKEN` / `CF_TUNNEL_NAME` + `CF_HOSTNAME` for a named Cloudflare
+tunnel (a stable hostname instead of a new `*.trycloudflare.com` per
+start). Logs and pid files live in `data/tunnel/`.
 
 Starting `app.py` never places a trade by itself: every order originates
 from an explicit panel click, a stored schedule or an explicitly armed

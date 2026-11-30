@@ -78,9 +78,25 @@ APIS = ["/api/dashboard", "/api/panel", "/api/spots", "/api/accounts",
         "/api/charts/symbols", "/api/charts?symbol=EURUSD&tf=15&n=60"]
 
 
+def _keys_file_token() -> str:
+    """Same gitignored keys.txt app.py reads, so the smoke checks keep
+    working when the token lives in the file instead of the environment."""
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "keys.txt")
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("MT5_API_TOKEN="):
+                    return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        pass
+    return ""
+
+
 def fetch(url: str, timeout: float = 10.0) -> tuple[int, bytes]:
     req = urllib.request.Request(url)
-    token = os.getenv("MT5_API_TOKEN", "").strip()
+    token = os.getenv("MT5_API_TOKEN", "").strip() or _keys_file_token()
     if token:
         req.add_header("X-API-Token", token)
     try:
@@ -1285,9 +1301,13 @@ def main() -> int:
         # The globe map is ~1.4 MB of JSON; it must ship gzipped (~140 KB)
         # or the Factory page takes seconds to paint on a slow link.
         try:
+            map_headers = {"Accept-Encoding": "gzip"}
+            map_token = (os.getenv("MT5_API_TOKEN", "").strip()
+                         or _keys_file_token())
+            if map_token:
+                map_headers["X-API-Token"] = map_token
             req = urllib.request.Request(
-                base + "/api/factory/map",
-                headers={"Accept-Encoding": "gzip"})
+                base + "/api/factory/map", headers=map_headers)
             with urllib.request.urlopen(req, timeout=30) as resp:
                 encoding = resp.headers.get("Content-Encoding")
                 compressed = len(resp.read())

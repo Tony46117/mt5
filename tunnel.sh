@@ -29,6 +29,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOST="${MT5_WEB_HOST:-127.0.0.1}"
 PORT="${MT5_WEB_PORT:-8000}"
 BASE="http://${HOST}:${PORT}"
+
+# Token: the environment wins, else the gitignored keys.txt that app.py also
+# reads - so the launcher and the app can never disagree about the gate.
+if [ -z "${MT5_API_TOKEN:-}" ] && [ -f "$HERE/keys.txt" ]; then
+  MT5_API_TOKEN="$(sed -n 's/^MT5_API_TOKEN=//p' "$HERE/keys.txt" \
+    | head -n 1 | tr -d '\r')"
+  export MT5_API_TOKEN
+fi
 TOKEN="${MT5_API_TOKEN:-}"
 STATE_DIR="${TUNNEL_STATE_DIR:-$HERE/data/tunnel}"
 mkdir -p "$STATE_DIR"
@@ -118,6 +126,50 @@ cleanup_tunnel() {
   [ -n "$ACTIVE_PIDFILE" ] && stop_pidfile "$ACTIVE_PIDFILE"
 }
 
+# ---- live log ------------------------------------------------------------
+# Keep the terminal useful instead of sitting on a silent `wait`: stream the
+# provider log (tagged [tunnel]) and, when present, the app log ([app]) until
+# the tunnel exits or Ctrl-C.  The app log carries the scheduler/executor/news
+# decisions, so this is the whole story of a trade in one window.
+FOLLOW_PIDS=""
+follow_file() {
+  local file="$1" tag="$2" start="${3:--n +1}"
+  [ -f "$file" ] || return 0
+  # shellcheck disable=SC2086
+  tail $start -F "$file" 2>/dev/null | sed -u "s#^#$tag #" &
+  FOLLOW_PIDS="$FOLLOW_PIDS $!"
+}
+
+stop_follow() {
+  local p
+  for p in $FOLLOW_PIDS; do kill "$p" 2>/dev/null || true; done
+  FOLLOW_PIDS=""
+}
+
+follow_log() {
+  local log="$1" pidfile="$2" own="${3:-1}"
+  say ""
+  if [ "$own" = "1" ]; then
+    say "--- live log below (Ctrl-C stops the tunnel) ---"
+  else
+    say "--- live log below (Ctrl-C stops watching; the tunnel keeps running) ---"
+  fi
+  follow_file "$log" "[tunnel]"
+  follow_file "$HERE/app_run.log" "[app]" "-n 40"
+  if [ "$own" = "1" ]; then
+    trap 'stop_follow; cleanup_tunnel' EXIT
+    trap 'stop_follow; cleanup_tunnel; exit 130' INT TERM
+    wait "$(cat "$pidfile")"
+  else
+    # the agent belongs to an earlier run (or another shell): wait cannot
+    # reap it, so watch it instead and leave it running on Ctrl-C
+    trap 'stop_follow' EXIT
+    trap 'stop_follow; exit 130' INT TERM
+    local pid; pid="$(cat "$pidfile" 2>/dev/null || true)"
+    while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; do sleep 2; done
+  fi
+}
+
 ngrok_url() {
   curl -fsS --max-time 1 http://127.0.0.1:4040/api/tunnels 2>/dev/null \
     | sed -n 's/.*"public_url":"\(https:[^"]*\)".*/\1/p' | head -n 1
@@ -171,13 +223,21 @@ start_ngrok() {
     die "ngrok did not publish a URL (see $log)"
   fi
   print_access "$url"
-  wait "$(cat "$pidfile")"
+  follow_log "$log" "$pidfile"
 }
 
 start_cloudflare() {
   command -v cloudflared >/dev/null 2>&1 || die "cloudflared is not installed"
   local args=(tunnel) url="" named="" log="$STATE_DIR/cloudflared.log"
   local pidfile="$STATE_DIR/cloudflared.pid"
+  if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; then
+    say "a cloudflared tunnel is already running (pid $(cat "$pidfile")); streaming its log."
+    url="$(sed -n 's#.*\(https://[a-z0-9-]*\.trycloudflare\.com\).*#\1#p' \
+           "$log" 2>/dev/null | head -n 1)"
+    [ -n "$url" ] && print_access "$url"
+    follow_log "$log" "$pidfile" 0
+    return 0
+  fi
   if [ -n "${CF_TUNNEL_TOKEN:-}" ]; then
     args=(tunnel run --token "$CF_TUNNEL_TOKEN")
     named=1
@@ -221,7 +281,7 @@ start_cloudflare() {
     die "cloudflared did not publish a URL (see $log)"
   fi
   print_access "$url"
-  wait "$(cat "$pidfile")"
+  follow_log "$log" "$pidfile"
 }
 
 choose_provider() {
@@ -229,15 +289,18 @@ choose_provider() {
     ngrok) printf 'ngrok\n' ;;
     cloudflare|cf) printf 'cloudflare\n' ;;
     auto)
+      # cloudflared first: its edge is reached with a much shorter path than
+      # ngrok's from here (measured: 12/12 fresh connections vs 8/12, and
+      # ~1.5 s vs 1.7-10.8 s for /api/panel).  `./tunnel.sh ngrok` still works.
       if [ -n "${CF_TUNNEL_TOKEN:-}${CF_TUNNEL_NAME:-}" ]; then
+        printf 'cloudflare\n'
+      elif command -v cloudflared >/dev/null 2>&1; then
         printf 'cloudflare\n'
       elif [ -f "$HOME/.config/ngrok/ngrok.yml" ] \
            && grep -q '^authtoken:' "$HOME/.config/ngrok/ngrok.yml" 2>/dev/null; then
         printf 'ngrok\n'
       elif command -v ngrok >/dev/null 2>&1; then
         printf 'ngrok\n'
-      elif command -v cloudflared >/dev/null 2>&1; then
-        printf 'cloudflare\n'
       else
         die "neither ngrok nor cloudflared is installed"
       fi ;;

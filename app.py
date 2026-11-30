@@ -52,7 +52,24 @@ app.config["JSONIFY_PRETTYPRINT_REGULAR"] = False
 # as `Authorization: Bearer ...`, `X-API-Token`, `?token=` or the cookie
 # set by the first browser visit.  /health stays reachable so run.sh and
 # CI can probe it, but account details are stripped until authenticated.
-_API_TOKEN = os.getenv("MT5_API_TOKEN", "").strip()
+def _token_from_keys_file() -> str:
+    """Fallback for a hand-started app.py: read the same gitignored
+    keys.txt that tunnel.sh loads, so the gate cannot be on in the launcher
+    and off in the app (that mismatch makes tunnel.sh refuse to start)."""
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "keys.txt")
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("MT5_API_TOKEN="):
+                    return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        pass
+    return ""
+
+_API_TOKEN = (os.getenv("MT5_API_TOKEN", "").strip()
+              or _token_from_keys_file())
 _AUTH_COOKIE = "mt5_token"
 _AUTH_MAX_AGE = 30 * 24 * 3600
 

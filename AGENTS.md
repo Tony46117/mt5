@@ -65,6 +65,43 @@ Two coding agents are editing this working tree at the same time
   (session.json). HFM 57525387/57525389 are only in `known_accounts.json` -
   switch back with the account panel once a demo slot is needed.
 
+## Tunnel resets = "offline" (2026-11-30, Freebuff)
+
+- Symptom: the panel/chart claimed OFFLINE while local `/health` was clean.
+- Cause: the public ngrok path (US edge, ~380 ms) resets new TLS
+  connections. 12 fresh curls: 8 x 200, 4 x connection reset; the same 12
+  on one keep-alive connection or spaced 3 s apart: 12/12. A Cloudflare
+  quick tunnel from this host measured 12/12 at 1.5 s. No app fault.
+- `front.py` (opencode's file, additive hunk): polls now retry once on a
+  transport failure (never on an HTTP error the app sent), and a recovered
+  chart clears the previously sticky CHART OFFLINE pill. No existing poll,
+  chart-paint or mobile-dock code changed.
+- Still open: four duplicate USDCAD.Z news plans exist in
+  `news_plans.json` for the 09:30 UTC event (ids d4e01991, 9b616fc2,
+  7e7e28c8, cb0732a4), created minutes apart while the UI was lagging -
+  left on disk for the owner to cancel or consolidate.
+
+## Token gate + cloudflared default (2026-11-30, Freebuff)
+
+- `MT5_API_TOKEN` now lives in `keys.txt` (gitignored, mode 600).
+  `app.py`, `ci_smoke.py` and `tunnel.sh` all read it (the environment
+  still wins), so a hand-started `app.py` and the launcher cannot disagree
+  about whether the gate is on - that mismatch made `tunnel.sh` refuse to
+  start ("app.py is not enforcing MT5_API_TOKEN").
+- `ci_smoke.py`: the factory-map gzip check used a bare `urlopen`, so it
+  401'd once the gate was on; it now sends `X-API-Token` like `fetch()`.
+- `tunnel.sh` (opencode's file, additive edits): `./tunnel.sh` with no
+  argument prefers cloudflared (ngrok still works via
+  `./tunnel.sh ngrok`), streams `[tunnel]` + last 40 lines of `[app]` while
+  it runs instead of sitting on a silent `wait`, reuses a cloudflared that
+  is already running (Ctrl-C then stops watching, not the tunnel), and
+  keeps `stop`/`status` behaviour.
+- Auth surface: `/health` stays public; every page/API needs `?token=`
+  once (sets an HttpOnly cookie) or `X-API-Token`. curl example:
+  `curl -H "X-API-Token: $(sed -n 's/^MT5_API_TOKEN=//p' keys.txt | head -1)" ...`
+- `bridge.py` never calls the web API (file-based), `run.sh` only probes
+  `/health`, so the gate breaks neither.
+
 ## Both
 
 - Check `git status` / `git diff` before staging or committing; only stage
@@ -286,3 +323,26 @@ git token: never commit it - keep it in a gitignored file (keys.txt) or $GIT_TOK
   so they show the offset the plan actually uses.
 - `ci_smoke.py`: `news_timing()` asserts a stop plan's `stop_lead_s` drives
   `open_ms` / `_arm_lead` and that -1 s and 601 s are refused.
+
+## Tunnel lag: adaptive polling (2026-11-30, Freebuff)
+
+- Remote access is ngrok (`ngrok http 8000`, public
+  `https://footer-ludicrous-italics.ngrok-free.dev`).  It routes this box
+  through ngrok's US edge - `ngrok diagnose` reports `region: 'us',
+  latency: 376.66 ms` - so every browser<->panel request is roughly 1.2 s
+  even though the app answers in 3-240 ms locally.  Measured through the
+  tunnel: `/api/panel` 9.6 s, `/panel` 17.5 s cold, 2.4 s warm; local
+  `/panel` 0.003 s, `/api/panel` 0.24 s.
+- Cause was NOT server speed: every page polled on a fixed timer (600 ms
+  panel, 250 ms chart candles, 1 s dashboard, 2 s scheduled, 1.5 s chart
+  book) that ignored how long the tunnel took, so each poll queued behind
+  the last and the UI fell further behind.
+- `front.py` (opencode's file; additive): `pollLoop(fn, base)` in
+  COMMON_JS replaces those fixed `setInterval`s.  Each loop awaits its own
+  request, then sleeps `max(base, 2 x duration)` capped at 15 s -
+  byte-identical cadence on localhost/LAN, self-throttling on a slow
+  forward.  `loadNewsPlans()` now returns its promise so it can be timed.
+  `ci_smoke.py`'s node check covers the new helper on every page.
+- This does not lower ngrok's floor: ngrok v3 has no region flag and auto
+  picks `us` here.  A Cloudflare quick tunnel (Nairobi/Jo'burg edge) or a
+  nearer paid endpoint is the only way to cut the ~1.2 s round trip.

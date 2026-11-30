@@ -1010,16 +1010,46 @@ async function api(path,opts){
     forever while the interval fires the next one.  Trade POSTs are left
     alone - a 20 s bracket send is legitimate and aborting it client-side
     would report failure while the server may still fill. */
- let pt=null,pc=null;
- if(opts.poll&&!opts.signal&&typeof AbortController!=='undefined'){
-  pc=new AbortController();opts=Object.assign({},opts,{signal:pc.signal});
-  pt=setTimeout(function(){pc.abort()},15000)}
- try{const r=await fetch(path,opts);
-  let j;try{j=await r.json()}catch(e){throw new Error('bad response')}
-  if(!r.ok||j.ok===false)throw new Error(j.error||('HTTP '+r.status));return j}
- finally{if(pt)clearTimeout(pt)}}
+ /* A public forward (ngrok/cloudflared) drops the odd new TLS connection,
+    and three of those in a row used to pin the pill OFFLINE while the app
+    was perfectly healthy.  Polls therefore get ONE immediate retry on a
+    transport failure (reset / dropped socket / unparseable body); a server
+    that actually answered with an error is never retried. */
+ const tries=opts.poll?2:1;
+ for(let attempt=1;;attempt++){
+  let pt=null,o=opts;
+  if(opts.poll&&!opts.signal&&typeof AbortController!=='undefined'){
+   const pc=new AbortController();o=Object.assign({},opts,{signal:pc.signal});
+   pt=setTimeout(function(){pc.abort()},15000)}
+  try{const r=await fetch(path,o);
+   let j;try{j=await r.json()}catch(e){throw new Error('bad response')}
+   if(!r.ok||j.ok===false){const e=new Error(j.error||('HTTP '+r.status));
+    e.remote=true;throw e}return j}
+  catch(e){
+   if(e&&e.remote)throw e;               // the app answered - do not retry
+   if(attempt>=tries||(e&&e.name==='AbortError'))throw e;
+   await new Promise(function(res){setTimeout(res,150)})}
+  finally{if(pt)clearTimeout(pt)}}
+}
 function post(path,body){return api(path,{method:'POST',
  headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}
+/* Tunnel-aware poll loop.  A fixed setInterval fires again while the
+   previous request is still in flight, so over a high-latency forward
+   (ngrok from another country: ~1.2 s round trip) the panel queued
+   requests and fell further behind every second.  Each loop now waits for
+   its own request and then sleeps max(base, 2x its duration): the cadence
+   is unchanged on a localhost/LAN link and self-throttles on a slow one. */
+function pollLoop(fn,base){
+ let stopped=false;
+ async function tick(){
+  if(stopped)return;
+  if(document.hidden){setTimeout(tick,base);return}
+  const t0=Date.now();
+  try{await fn()}catch(e){}
+  if(stopped)return;
+  setTimeout(tick,Math.min(15000,Math.max(base,(Date.now()-t0)*2)))}
+  setTimeout(tick,0);
+  return function(){stopped=true}}
 let TOAST_T=null;
 function toast(msg,ok){const t=$id('toast');t.textContent=msg;
  t.className='toast show '+(ok?'ok':'err');clearTimeout(TOAST_T);
@@ -1626,7 +1656,7 @@ async function refresh(){
    kp.innerHTML='<div class="err">dashboard offline - '+esc(e.message)+
     ' - retrying every second</div>'}
  finally{REFRESHING=false}}
-refresh();setInterval(refresh,1000);
+pollLoop(refresh,1000);
 """
 
 def render_dashboard() -> str:
@@ -2806,7 +2836,7 @@ async function refresh(){
     if(c&&c.children.length===0)
      c.innerHTML='<div class="empty">waiting for data - '+esc(e.message)+'</div>'}}
   finally{REFRESHING=false}}
-refresh();setInterval(refresh,600);
+pollLoop(refresh,600);
 /* ---------- NEWS module ----------
    Slides the coming week of releases (factory's ForexFactory feed via
    /api/news/events), draws the event's country from factory's Natural
@@ -3861,7 +3891,7 @@ let NEWS_PLANS=[];
    when /api/news/plans is slow (a blocking await here left the section on
    "loading..." forever). */
 function loadNewsPlans(){
- api('/api/news/plans',{poll:1}).then(function(j){
+ return api('/api/news/plans',{poll:1}).then(function(j){
   NEWS_PLANS=j.plans||[];renderSched()
  }).catch(function(){})}
 /* fired log = past 24 h only (the server also prunes old rows) */
@@ -4104,8 +4134,8 @@ function renderCountdowns(){
    const st=rst[el.getAttribute('data-retry')];
    if(st&&st.next_in!=null)el.textContent='\u00b7 next try '+st.next_in+'s'}}
 setInterval(renderCountdowns,1000);
-loadNewsPlans();setInterval(loadNewsPlans,5000);
-refresh();setInterval(refresh,2000);
+pollLoop(loadNewsPlans,5000);
+pollLoop(refresh,2000);
 """
 
 def render_scheduled() -> str:
@@ -5261,6 +5291,12 @@ async function chLoad(force){
   CH.history=j.history||{pending:false,loaded:false,bars:0};
   if((j.tfs||[]).length&&!CH.tfs.length){CH.tfs=j.tfs;chPaintTfs()}
   if(!CH.symbol&&j.symbol){CH.symbol=j.symbol;$id('chSym').value=j.symbol}
+  /* a recovered chart must also clear the CHART OFFLINE pill: chFail pins
+     it and nothing on this page used to unpin it, so one tunnel hiccup left
+     a live chart labelled offline until a reload. */
+  if(CH.err>0){const p=$id('sysPill'),l=$id('sysLbl');
+   if(p&&l&&l.textContent==='CHART OFFLINE'){p.className='status-pill';
+    l.textContent='';const d=$id('sysdot');if(d)d.className='dot'}}
   CH.err=0;chPaintMeta();
   const tm=CH.tfs.find(function(x){return +x[1]===+CH.tf});
   if(tm)CH.label=tm[0];
@@ -6028,8 +6064,8 @@ chLoadDrawings();chLoadSettings();
 chInitSym();chInitTools();chInitTrade();chInit();chLoadSymbols();
 /* nothing is watching a hidden tab: stop the 250 ms candle poll and the
    1.5 s position poll, then refresh both the moment it is shown again */
-setInterval(function(){if(!document.hidden)chLoad()},250);
-setInterval(function(){if(!document.hidden)chLoadBook()},1500);
+pollLoop(chLoad,250);
+pollLoop(chLoadBook,1500);
 document.addEventListener('visibilitychange',function(){
  if(document.hidden)return;chLoad(true);chLoadBook()});
 """

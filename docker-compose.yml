@@ -12,6 +12,7 @@ services:
     environment:
 
       - MT5_MACHINE_KEY=${MT5_MACHINE_KEY:-please-change-me}
+      - MT5_API_TOKEN=${MT5_API_TOKEN:-}
       - MT5_WINEPREFIX=/data/prefix
 
       - MT5_NO_LAUNCH_JITTER=${MT5_NO_LAUNCH_JITTER:-1}
