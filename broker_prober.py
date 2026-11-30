@@ -21,6 +21,15 @@ EXEC_NAMES = {0: "REQUEST", 1: "INSTANT", 2: "MARKET", 3: "EXCHANGE", 4: "SYNCHR
 
 PROBE_TTL_S = 600.0
 PROBE_TIMEOUT_S = 3.0
+# Spread detection for stop brackets.  The same pair can quote 0.8 pips on
+# one broker and 3.5 on another, and a bracket sized off the wrong number
+# either sits inside the spread (both stops fire on the next tick) or is far
+# too wide.  Keep a short rolling history per terminal+symbol so a bracket is
+# sized against the spread that exists NOW, and flag a spike against its own
+# recent median
+SPREAD_SAMPLES = int(os.getenv("MT5_SPREAD_SAMPLES", "60") or 60)
+SPREAD_SPIKE_RATIO = float(os.getenv("MT5_SPREAD_SPIKE_RATIO", "2.5") or 2.5)
+SPREAD_SPIKE_MIN_PIPS = float(os.getenv("MT5_SPREAD_SPIKE_MIN_PIPS", "0.3") or 0.3)
 # Probe the whole board, not a sample: every symbol the account exposes
 # (live and demo alike), so scheduling validation and the panel see each
 # account's full tradeable universe.  The cap only exists so a pathological
@@ -37,6 +46,50 @@ def _cat_quoted(fields: list[str]) -> bool:
         return float(_field(fields, 15)) > 0.0
     except ValueError:
         return False
+
+def _pip_of(symbol: str, digits: int) -> float:
+    """Pip size for a probed symbol, matching stopexe's quote rules."""
+    try:
+        from stopexe import pip_size
+        return float(pip_size(symbol, int(digits)))
+    except Exception:
+        point = 10.0 ** (-max(0, int(digits)))
+        return 10.0 * point if int(digits) in (3, 5) else point
+
+def info_spread_pips(info: dict | None) -> float | None:
+    """Current spread of one probed symbol in PIPS (not points).
+
+    Prefers the catalogue's live bid/ask (identical field layout to a PROBE
+    reply) and falls back to the broker's `spread_pts`, normalising points
+    through the symbol's own pip size so gold (1 pip = 1.0), silver
+    (0.1), JPY (0.01) and 3/5-digit forex all compare on the same scale.
+    """
+    if not info:
+        return None
+    try:
+        digits = int(info.get("digits"))
+    except (TypeError, ValueError):
+        return None
+    if digits < 0:
+        return None
+    pip = _pip_of(str(info.get("symbol", "")), digits)
+    if pip <= 0:
+        return None
+    try:
+        bid = float(info.get("bid") or 0.0)
+        ask = float(info.get("ask") or 0.0)
+    except (TypeError, ValueError):
+        bid = ask = 0.0
+    if bid > 0.0 and ask > 0.0 and ask >= bid:
+        return round((ask - bid) / pip, 4)
+    try:
+        pts = float(info.get("spread_pts") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if pts <= 0.0:
+        return None
+    point = 10.0 ** (-digits)
+    return round(pts * point / pip, 4)
 
 # Brokers name spot metals differently: FxPro lists GOLD/GOLDoz, not
 # XAUUSD.  The catalogue knows the name but a symbol the terminal never
@@ -295,6 +348,8 @@ class BrokerProber:
         self._opt_ts = 0.0
         self._accounts: dict[int, dict] = {}
         self._accounts_ts = 0.0
+        # terminal -> symbol -> recent spread samples (pips)
+        self._spread_hist: dict[int, dict[str, list[float]]] = {}
 
     def _store(self, inst: int, data: dict[str, dict]) -> None:
         if not data:
@@ -305,8 +360,26 @@ class BrokerProber:
             for sym, info in data.items():
                 syms[sym] = info
                 up[str(sym).upper()] = info
+            self._record_spreads(inst, data)
             self._last_pass[inst] = time.time()
             self._ok[inst] = True
+
+    def _record_spreads(self, inst: int, data: dict[str, dict]) -> None:
+        """Append the current spread of each probed symbol to its history.
+
+        Called with `_lock` held.  Only quoted rows contribute; a symbol
+        whose quote is still zero keeps its previous history instead of
+        diluting the median with a fake 0.
+        """
+        hist = self._spread_hist.setdefault(inst, {})
+        for sym, info in data.items():
+            sp = info_spread_pips(info or {})
+            if sp is None or sp <= 0.0:
+                continue
+            rows = hist.setdefault(str(sym), [])
+            rows.append(float(sp))
+            if len(rows) > SPREAD_SAMPLES:
+                del rows[:len(rows) - SPREAD_SAMPLES]
 
     def _replace(self, inst: int, data: dict[str, dict]) -> None:
         """Make `data` the terminal's complete quote universe.
@@ -327,6 +400,9 @@ class BrokerProber:
             else:
                 self._data.pop(inst, None)
                 self._upper.pop(inst, None)
+                self._spread_hist.pop(inst, None)
+            if data:
+                self._record_spreads(inst, data)
             self._last_pass[inst] = time.time()
             self._ok[inst] = bool(data)
 
@@ -514,6 +590,112 @@ class BrokerProber:
             info = (self._data.get(inst, {}).get(sym)
                     or self._upper.get(inst, {}).get(sym.upper()))
         return info.get("best") if info else None
+
+    def spread_snapshot(self, inst: int, symbol: str) -> dict:
+        """Live + recent spread for one symbol on one terminal, in pips.
+
+        The live quote wins over the last probe pass (the spot feed updates
+        every tick), so a bracket armed at T-5 s is sized from the spread
+        on screen then, not from a snapshot up to ten minutes old.
+        """
+        sym = str(symbol or "").strip()
+        with self._lock:
+            info = (self._data.get(inst, {}).get(sym)
+                    or self._upper.get(inst, {}).get(sym.upper()))
+            name = str((info or {}).get("symbol") or sym)
+            hist = list((self._spread_hist.get(inst) or {}).get(name) or [])
+        info = dict(info or {})
+        try:
+            digits = int(info.get("digits"))
+        except (TypeError, ValueError):
+            digits = None
+        bid = ask = None
+        try:
+            from spot import read_spots
+            spots = read_spots()
+            row = spots.get(name)
+            if row is None:
+                for key, value in spots.items():
+                    if str(key).upper() == name.upper():
+                        row = value
+                        break
+            if row and row[0]:
+                bid, ask = float(row[0]), (float(row[1]) if row[1] else None)
+                if digits is None:
+                    digits = len(str(row[0]).split(".")[1]) \
+                        if "." in str(row[0]) else 5
+        except Exception:
+            pass
+        if bid is None:
+            try:
+                bid = float(info.get("bid") or 0.0) or None
+                ask = float(info.get("ask") or 0.0) or None
+            except (TypeError, ValueError):
+                bid = ask = None
+        if digits is None:
+            digits = 5
+        spread: float | None = None
+        if bid and ask and ask > 0.0 and ask >= bid:
+            pip = _pip_of(name, digits)
+            if pip > 0:
+                spread = round((ask - bid) / pip, 4)
+        if spread is None:
+            spread = info_spread_pips(info)
+        median = _median(hist)
+        spike = bool(spread is not None and median is not None
+                     and spread > max(median * SPREAD_SPIKE_RATIO,
+                                      median + SPREAD_SPIKE_MIN_PIPS))
+        return {
+            "known": spread is not None and spread > 0.0,
+            "symbol": name,
+            "digits": digits,
+            "bid": bid,
+            "ask": ask,
+            "spread_pips": spread,
+            "median_pips": round(median, 4) if median is not None else None,
+            "samples": len(hist),
+            "spike": spike,
+        }
+
+    def spread_guard(self, inst: int, symbol: str,
+                     gap_pips: float | None = None,
+                     min_side_pips: float = 0.0,
+                     cushion_pips: float = 0.0) -> dict:
+        """Effective stop-bracket gap for the CURRENT spread.
+
+        `gap_pips` is the price distance between the buy stops and the sell
+        stops.  It must leave room for the live spread plus the broker's
+        minimum stop distance on each side, otherwise both legs would rest
+        inside the spread and trigger on the next tick.  The guard widens a
+        too-tight gap instead of refusing it, so a broker with a wider
+        spread than the number the operator typed still gets its bracket.
+        """
+        snap = self.spread_snapshot(inst, symbol)
+        if not snap.get("known"):
+            return {"ok": True, "known": False, **snap,
+                    "requested_gap_pips": gap_pips,
+                    "gap_pips": gap_pips, "min_gap_pips": None,
+                    "widened": False,
+                    "reason": "no live spread in the probe - using the "
+                              "terminal quote"}
+        spread = float(snap.get("spread_pips") or 0.0)
+        side = max(0.0, float(min_side_pips or 0.0))
+        floor = round(spread + 2.0 * side + max(0.0, float(cushion_pips or 0.0)), 4)
+        requested = None if gap_pips is None else float(gap_pips)
+        effective = floor if requested is None else round(max(requested, floor), 4)
+        reasons: list[str] = []
+        if requested is not None and effective > requested + 1e-9:
+            reasons.append(f"gap {requested:g}p is inside the live spread "
+                           f"{spread:g}p + broker minimum - widened to "
+                           f"{effective:g}p")
+        if snap.get("spike"):
+            reasons.append(f"spread {spread:g}p is above its recent median "
+                           f"{snap.get('median_pips')}p")
+        return {"ok": True, "known": True, **snap,
+                "requested_gap_pips": requested,
+                "gap_pips": effective, "min_gap_pips": floor,
+                "widened": bool(reasons),
+                "reason": "; ".join(reasons)}
 
     def report(self) -> dict:
         with self._lock:

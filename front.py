@@ -569,8 +569,8 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
 .news-controls select,.news-controls input{width:100%;background:var(--panel);
   border:0;color:#fff;padding:6px 8px;font-size:12px;
   outline:none;border-radius:0px;font-family:ui-monospace,Consolas,monospace}
-.news-size{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-@media(max-width:560px){.news-size{grid-template-columns:1fr}}
+.news-size{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media(max-width:760px){.news-size{grid-template-columns:1fr}}
 .news-sizeopt{text-align:left;background:var(--panel);color:var(--txt);
   border:1px solid var(--line2);padding:10px 12px;cursor:pointer;
   font:inherit;transition:background .15s,border-color .15s,
@@ -606,6 +606,22 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   border:1px solid var(--line2);padding:7px 9px;font-size:15px;font-weight:700;
   color:#fff}
 .news-sizeopt .so-input:focus{border-color:var(--blue);box-shadow:var(--glow)}
+.news-sizeopt.stop{border-color:rgba(255,196,77,.45);
+  background:linear-gradient(160deg,rgba(120,83,10,.3),var(--panel))}
+.news-sizeopt.stop .so-top{color:#ffd479}
+.news-sizeopt.stop .so-dot{border-color:#ffc44d}
+.news-sizeopt.stop.on{border-color:#ffc44d;
+  box-shadow:inset 0 0 0 1px #ffc44d,0 0 24px rgba(255,196,77,.22)}
+.news-sizeopt.stop.on .so-top{color:#fff}
+.news-sizeopt.stop.on .so-dot{background:#ffc44d;border-color:#ffc44d;
+  box-shadow:0 0 10px #ffc44d}
+.news-sizeopt .so-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:5px;margin-top:2px}
+.news-sizeopt .so-grid label{display:block;font-size:8px;letter-spacing:1.1px;
+  color:var(--dim);margin-bottom:2px}
+.news-sizeopt .so-grid .so-input{margin-top:0;width:100%;padding:6px 5px;
+  font-size:13px}
+@media(max-width:420px){.news-sizeopt .so-grid{grid-template-columns:1fr}}
 .news-quote{display:flex;gap:8px;flex-wrap:wrap;align-items:center;
   padding:0 16px 10px}
 .news-plans{padding:0 16px 10px;font-size:11px;color:var(--dim)}
@@ -2796,14 +2812,18 @@ refresh();setInterval(refresh,600);
    per account: either a fixed number of positions or FULL MARGIN, which
    splits the whole free margin across up to five step-aligned positions
    (plus smaller top-ups in the same batch) from exact broker margin.
-   CLOSER is always on and verifies the account is flat at the plan's close
-   offset (21 s after the release by default). */
+   STOP ORDER arms buy stops and sell stops together at the entry time, a
+   configurable pip gap apart, with optional TP pips on both legs; the
+   broker probe's spread guard widens the gap if the live spread demands it.
+   CLOSER is always on and verifies the account is flat (positions and
+   resting stops) at the plan's close offset (21 s after the release by
+   default). */
 let NW={open:false,acc:1,idx:0,high:true,events:[],map:{},pending:{},
         quotes:{},quotesTs:0,quotesLoading:false,
         sel:{symbol:'',lot:0.01,side:'BUY',mode:'orders',positions:1,
-             open_s:null,close_s:null},
+             open_s:null,close_s:null,stops:1,gap_pips:8,tp_pips:15},
         plans:[],plansSig:'',busy:false,timer:null,plansTs:0,key:'',retry:null,
-        margin:null,marginTimer:null};
+        margin:null,marginTimer:null,spread:null,spreadTimer:null};
 function newsEvent(){return NW.events[NW.idx]||null}
 function newsKey(e){return String(e.dt_ms)+'|'+String(e.title)}
 async function openNews(n){
@@ -2812,6 +2832,7 @@ async function openNews(n){
   $id('newsBg').classList.add('open');
   newsPaintCloser();newsControls();
   await Promise.all([newsLoad(true),newsQuotes()]);
+  if(NW.sel.mode==='stop_order')newsRefreshSpread();
   newsLoadPlans();
   if(NW.timer)clearInterval(NW.timer);
   NW.timer=setInterval(newsTick,1000);newsTick();
@@ -3012,6 +3033,7 @@ function newsDefaultSymbol(){
     (NW.sel.side===s?' blue':'')+'" id="'+id+'" onclick="newsSetSide(\\''+s+'\\')">'+
     s+'</button>';
   const fixedOn=NW.sel.mode==='orders', fullOn=NW.sel.mode==='full_margin';
+  const stopOn=NW.sel.mode==='stop_order';
   box.innerHTML=
    '<div class="fgroup"><label>Account</label><div class="seg">'+
      [1,2].map(function(n){return '<button type="button" class="btn mini'+
@@ -3045,6 +3067,24 @@ function newsDefaultSymbol(){
        'step="1" min="1" max="500" value="'+Number(NW.sel.positions||1)+'" '+
        'onfocus="newsSetMode(\\'orders\\')" oninput="newsPickSym()">'+
        '<span class="so-sub">opens exactly this many positions</span></span></div>'+
+     '<div class="news-sizeopt stop'+(stopOn?' on':'')+'" id="newsSizeStop" '+
+      'role="button" tabindex="0" onclick="newsSetMode(\\'stop_order\\')" '+
+      'onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\')newsSetMode(\\'stop_order\\')">'+
+      '<span class="so-top"><span class="so-dot"></span>STOP ORDER</span>'+
+      '<span class="so-body"><span class="so-grid">'+
+       '<span><label>PAIRS</label><input class="so-input" id="newsStopPos" type="number" '+
+        'step="1" min="1" max="50" value="'+Number(NW.sel.stops||1)+'" '+
+        'onfocus="newsSetMode(\\'stop_order\\')" oninput="newsPickStop()"></span>'+
+       '<span><label>GAP PIPS</label><input class="so-input" id="newsStopGap" type="number" '+
+        'step="0.1" min="0.1" max="1000" value="'+Number(NW.sel.gap_pips||8)+'" '+
+        'onfocus="newsSetMode(\\'stop_order\\')" oninput="newsPickStop()"></span>'+
+       '<span><label>TP PIPS</label><input class="so-input" id="newsStopTp" type="number" '+
+        'step="0.1" min="0" max="5000" value="'+Number(NW.sel.tp_pips||0)+'" '+
+        'onfocus="newsSetMode(\\'stop_order\\')" oninput="newsPickStop()"></span>'+
+      '</span><span class="so-sub">'+Number(NW.sel.stops||1)+' buy stop(s) + '+
+       Number(NW.sel.stops||1)+' sell stop(s) at the same levels, '+
+       Number(NW.sel.gap_pips||0).toFixed(1)+' pips apart · TP '+
+       Number(NW.sel.tp_pips||0).toFixed(1)+' pips · spread-checked</span></span></div>'+
      '<div class="news-sizeopt full'+(fullOn?' on':'')+'" id="newsSizeFull" '+
       'role="button" tabindex="0" onclick="newsSetMode(\\'full_margin\\')" '+
       'onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\')newsSetMode(\\'full_margin\\')">'+
@@ -3081,7 +3121,14 @@ function newsMarginText(){
     fmt(m.free_margin,2)+' '+esc(m.currency||'');
 }
 function newsPlanSize(p){
-  const full=String(p.mode||'orders')==='full_margin';
+  const mode=String(p.mode||'orders');
+  if(mode==='stop_order'){
+    const n=(p.buy_orders!=null?p.buy_orders:p.positions!=null?p.positions:p.orders);
+    return Number(n)+'× BUY+SELL · gap '+
+      Number(p.gap_pips||0).toFixed(1)+'p · TP '+
+      Number(p.tp_pips||0).toFixed(1)+'p'
+  }
+  const full=mode==='full_margin';
   if(!full)return ((p.positions!=null?p.positions:p.orders)+' × '+
     Number(p.lot).toFixed(2));
   if(p.fired_ms&&p.exec_positions!=null&&Number(p.exec_positions)>0){
@@ -3092,10 +3139,20 @@ function newsPlanSize(p){
 }
 function newsPickSym(){
   const s=$id('newsSym'),l=$id('newsLot'),p=$id('newsOrdPos');
+  if(s&&String(s.value||'').trim()!==NW.sel.symbol)NW.spread=null;
   if(s)NW.sel.symbol=String(s.value||'').trim();
   if(l)NW.sel.lot=parseFloat(l.value)||0.01;
   if(p)NW.sel.positions=Math.max(1,Math.min(500,parseInt(p.value,10)||1));
-  newsPaintQuote();newsRefreshMargin()
+  newsPaintQuote();newsRefreshMargin();
+  if(NW.sel.mode==='stop_order')newsRefreshSpread()
+}
+function newsPickStop(){
+  const n=$id('newsStopPos'),g=$id('newsStopGap'),t=$id('newsStopTp');
+  if(n)NW.sel.stops=Math.max(1,Math.min(50,parseInt(n.value,10)||1));
+  if(g)NW.sel.gap_pips=Math.max(0.1,Math.min(1000,parseFloat(g.value)||0.1));
+  if(t)NW.sel.tp_pips=Math.max(0,Math.min(5000,parseFloat(t.value)||0));
+  NW.sel.mode='stop_order';
+  newsPaintMode();newsPaintQuote();newsRefreshSpread()
 }
 function newsLeadS(){const v=NW.sel.open_s;
   return (v==null||v===''||!isFinite(Number(v)))?5:Math.max(0,Number(v))}
@@ -3121,8 +3178,10 @@ function newsPaintSide(){
 }
 function newsPaintMode(){
   const fixed=$id('newsSizeOrders'),full=$id('newsSizeFull');
+  const stop=$id('newsSizeStop');
   if(fixed)fixed.classList.toggle('on',NW.sel.mode==='orders');
   if(full)full.classList.toggle('on',NW.sel.mode==='full_margin');
+  if(stop)stop.classList.toggle('on',NW.sel.mode==='stop_order');
   const max=$id('newsMax');if(max)max.innerHTML=newsMarginText();
   newsPaintTradeBtn()
 }
@@ -3131,11 +3190,36 @@ function newsSetSide(s){
   newsPaintSide();newsPaintQuote();newsRefreshMargin()
 }
 function newsSetMode(m){
-  NW.sel.mode=(m==='full_margin')?'full_margin':'orders';
-  newsPaintMode();newsPaintQuote();newsRefreshMargin()
+  NW.sel.mode=(m==='full_margin')?'full_margin':
+    ((m==='stop_order')?'stop_order':'orders');
+  newsPaintMode();newsPaintQuote();newsRefreshMargin();
+  if(NW.sel.mode==='stop_order')newsRefreshSpread()
+}
+function newsSpreadChip(){
+  const s=NW.spread;
+  if(!s||!s.known)return '<span class="chip">SPREAD <b>probe...</b></span>';
+  const sp=Number(s.spread_pips||0);
+  const gap=(s.gap_pips!=null)?Number(s.gap_pips):null;
+  const warn=s.widened||s.spike;
+  return '<span class="chip"'+(warn?' style="color:#ffc44d"':'')+'>SPREAD <b>'+
+    sp.toFixed(2)+'p</b>'+(gap!=null?' · GAP <b>'+gap.toFixed(1)+'p</b>':'')+
+    (s.spike?' · SPIKE':'')+'</span>'
+}
+function newsRefreshSpread(){
+  clearTimeout(NW.spreadTimer);
+  if(NW.sel.mode!=='stop_order'||!NW.sel.symbol)return;
+  NW.spreadTimer=setTimeout(async function(){
+    try{
+      const j=await api('/api/news/spread?account='+NW.acc+
+        '&symbol='+encodeURIComponent(NW.sel.symbol)+
+        '&gap_pips='+encodeURIComponent(NW.sel.gap_pips));
+      NW.spread=j;
+    }catch(e){NW.spread=null}
+    newsPaintQuote()
+  },250)
 }
 function newsSetAcc(n){
-  NW.acc=(+n===2)?2:1;NW.sel.symbol='';NW.margin=null;
+  NW.acc=(+n===2)?2:1;NW.sel.symbol='';NW.margin=null;NW.spread=null;
   newsPaintAcc();newsPaintPlans();newsQuotes()
 }
 function newsRefreshMargin(){
@@ -3169,13 +3253,19 @@ function newsPaintQuote(){
   }
   const dig=(r.digits==null)?5:parseInt(r.digits,10);
   const spr=(r.ask&&r.bid)?(r.ask-r.bid).toFixed(dig):'-';
+  const stop=NW.sel.mode==='stop_order';
   const size=(NW.sel.mode==='full_margin')
-    ? newsAutoLabel() : (Number(NW.sel.positions||1)+'x');
+    ? newsAutoLabel()
+    : (stop?(Number(NW.sel.stops||1)+'× BUY+SELL')
+            :(Number(NW.sel.positions||1)+'x'));
   box.innerHTML='<span class="chip">BID <b>'+esc(r.bid)+'</b></span>'+
     '<span class="chip">ASK <b>'+(r.ask==null?'-':esc(r.ask))+'</b></span>'+
     '<span class="chip">SPREAD <b>'+esc(spr)+'</b></span>'+
-    '<span class="chip">SIDE <b>'+esc(NW.sel.side)+'</b></span>'+
+    '<span class="chip">SIDE <b>'+esc(stop?'BUY+SELL':NW.sel.side)+'</b></span>'+
     '<span class="chip">SIZE <b>'+esc(size)+'</b></span>'+
+    (stop?'<span class="chip">GAP <b>'+Number(NW.sel.gap_pips||0).toFixed(1)+'p</b></span>'+
+      '<span class="chip">TP <b>'+Number(NW.sel.tp_pips||0).toFixed(1)+'p</b></span>'+
+      newsSpreadChip():'')+
     '<span class="chip">WINDOW <b>T-'+newsLeadS()+'s → T+'+
     newsLagS()+'s</b></span>'+
     '<span class="mut" style="font-size:10px">'+esc(NW.qsrc||'')+'</span>';
@@ -3183,13 +3273,18 @@ function newsPaintQuote(){
 }
 function newsPaintTradeBtn(){
   const b=$id('newsTradeBtn');if(!b)return;
-  const fm=NW.sel.mode==='full_margin';
-  b.textContent='TRADE '+NW.sel.side+' '+
-    (fm?newsAutoLabel():('x'+Number(NW.sel.positions||1)));
+  const fm=NW.sel.mode==='full_margin', stop=NW.sel.mode==='stop_order';
+  b.textContent=stop?('TRADE STOPS ×'+Number(NW.sel.stops||1)):
+    ('TRADE '+NW.sel.side+' '+
+     (fm?newsAutoLabel():('x'+Number(NW.sel.positions||1))));
   b.classList.toggle('fm',fm);
   const lead=newsLeadS(),lag=newsLagS();
-  b.title=fm?('FULL MARGIN: splits the whole free margin across up to 5 large step-aligned positions plus smaller top-ups in the same batch, opens at T-'+lead+' s, mandatory close at T+'+lag+' s')
-    :('fixed position count: opens at T-'+lead+' s, mandatory close at T+'+lag+' s')
+  b.title=stop?('STOP ORDER: arms ' +Number(NW.sel.stops||1)+' BUY STOP(S) + '+
+    Number(NW.sel.stops||1)+' SELL STOP(S) at T-'+lead+' s, '+Number(NW.sel.gap_pips||0).toFixed(1)+
+    ' pips apart across both levels, TP '+Number(NW.sel.tp_pips||0).toFixed(1)+
+    ' pips; the probe widens the gap if the live spread is wider. Mandatory close/delete at T+'+lag+' s')
+    :(fm?('FULL MARGIN: splits the whole free margin across up to 5 large step-aligned positions plus smaller top-ups in the same batch, opens at T-'+lead+' s, mandatory close at T+'+lag+' s')
+    :('fixed position count: opens at T-'+lead+' s, mandatory close at T+'+lag+' s'))
 }
 async function newsTrade(){
   const e=newsEvent();
@@ -3202,10 +3297,13 @@ async function newsTrade(){
     toast('set at least one position',false);return}
   NW.busy=true;
   const btn=$id('newsTradeBtn');if(btn)btn.disabled=true;
+  const stopMode=NW.sel.mode==='stop_order';
   try{
     const j=await post('/api/news/plan',{account:NW.acc,symbol:NW.sel.symbol,
       lot:parseFloat(NW.sel.lot),side:NW.sel.side,mode:NW.sel.mode,
-      positions:Number(NW.sel.positions||1),
+      positions:Number(stopMode?NW.sel.stops:NW.sel.positions||1),
+      gap_pips:stopMode?Number(NW.sel.gap_pips||0):undefined,
+      tp_pips:stopMode?Number(NW.sel.tp_pips||0):undefined,
       open_before_s:newsLeadS(),close_after_s:newsLagS(),
       event:{dt:e.dt,dt_ms:e.dt_ms,currency:e.currency,
       impact:e.impact,title:e.title,forecast:e.forecast,previous:e.previous,
@@ -3255,7 +3353,8 @@ function newsPaintPlans(){
     const st=String(p.status||'');
     const bad=/fail|expired|cancel/.test(st);
     const ev=p.event||{};
-    const side=String(p.side||'BUY').toUpperCase();
+    const stopOrder=String(p.mode||'')==='stop_order';
+    const side=stopOrder?'BOTH':String(p.side||'BUY').toUpperCase();
     const size=newsPlanSize(p);
     const canCancel=!p.fired_ms&&['scheduled','arming'].indexOf(st)>=0;
     return '<div class="prow"><span class="st'+(bad?' bad':'')+'">'+esc(st)+

@@ -175,3 +175,21 @@ git token: never commit it - keep it in a gitignored file (keys.txt) or $GIT_TOK
 - `stopsl.py` / `takeprofit.py` add a `kind` field (`position` / `pending`)
   to plan rows and `pending_orders` to the response; `ci_smoke.py` fixtures
   gained a resting BUY LIMIT + SELL STOP case in both checks.
+
+## News STOP ORDER mode (2026-11-30, Freebuff)
+
+- New third size mode in the NEWS panel, between FIXED POSITIONS and FULL
+  MARGIN: STOP ORDER arms N buy stops + N sell stops together at the plan's
+  entry time, with a per-plan pip gap between the two levels and optional
+  TP pips on both legs (SL stays the desk's 0.5-pip / broker-floored level).
+- `broker_prober.py` now keeps a rolling per-terminal/symbol spread history
+  and exposes `spread_snapshot()` / `spread_guard()`; the guard widens a
+  stop gap that would sit inside the live spread + broker minimum instead
+  of refusing it.  New `GET /api/news/spread` serves it to the panel.
+- `stopexe.py` adds `stopexe_gap_levels()` and `place_stopexe_news()`: both
+  legs go in one `send_batch` of PENDING commands, each carrying SL and TP
+  on the same OrderSend (no EA change; PENDING has had SL/TP since v1.78).
+- `news.py` accepts `mode="stop_order"` and its closer now verifies the
+  pending book too (so resting stops are deleted, not just positions).
+- Edits to `app.py` / `front.py` are additive hunks in the news endpoint and
+  news modal; no existing fixed/full-margin path was rewritten.

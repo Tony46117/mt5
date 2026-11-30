@@ -69,6 +69,9 @@ STOPEXE_COMMENT = "stopexe"
 STOPEXE_SLOTS = 8
 # Protective stop attached to every straddle leg at OrderSend time.
 STOPEXE_SL_PIPS = 0.5
+# The news stop-order module arms this many buy stops + sell stops per side
+# at most (one EA batch), matching place_stopexe_counts' own 0..50 range.
+STOPEXE_MAX_STRADDLES = 50
 # Default offset from the live price to each stop entry (one pip total).
 STOPEXE_DISTANCE_PIPS = 0.5
 # Extra clearance past the live spread added to the SL floor.  Zero still
@@ -563,6 +566,242 @@ def _legs_from_stopexe_detail(lv: dict, ok: bool, detail: str) -> list[dict]:
         {"type": "SELLSTOP", "price": lv["sell_price"], "ok": ok,
          "ticket": sell_ticket, "sl": sell_sl, "detail": detail},
     ]
+
+
+def stopexe_gap_levels(symbol: str, account: int, gap_pips: float,
+                       sl_pips: float = STOPEXE_SL_PIPS,
+                       tp_pips: float = 0.0,
+                       spread_cushion_pips: float | None = None) -> dict:
+    """Bracket prices for a straddle `gap_pips` wide across BOTH stops.
+
+    Unlike `stopexe_levels` (a distance out from each side of the quote),
+    here `gap_pips` is the total price distance between the BUY STOP and the
+    SELL STOP.  The bracket is centred on the live quote, so its two halves
+    must cover the current spread first: each side takes
+    `(gap - spread) / 2`, floored at the broker's own stops/freeze level.
+
+    That is where the probe's spread detection matters: the same pair can
+    quote a very different spread on another broker, and a gap typed from
+    the other screen would otherwise put both stops inside the spread (both
+    fill on the next tick).  `broker_prober.spread_guard` widens a too-tight
+    gap to `spread + 2 x broker minimum` and reports why; the returned dict
+    carries the effective gap and the guard's evidence.
+
+    `tp_pips` (0 = no TP) rides on each leg, measured from its own entry and
+    floored at the broker minimum distance; the TP levels are returned so
+    the caller can place them on the same OrderSend.
+    """
+    from spot import read_spots, resolve_symbol
+
+    broker_sym = resolve_symbol(symbol, account)
+    spots = read_spots()
+    row = spots.get(broker_sym)
+    if not row or not row[0]:
+        for k, v in spots.items():
+            if str(k).upper() == str(broker_sym).upper() and v and v[0]:
+                broker_sym, row = k, v
+                break
+    if not row or not row[0]:
+        raise ValueError(f"no live quote for {symbol} (resolved broker "
+                         f"symbol: {broker_sym!r}; spot cache has no tick "
+                         f"for it)")
+    bid_s, ask_s, _ts = row
+    try:
+        bid, ask = float(bid_s), float(ask_s)
+    except (TypeError, ValueError):
+        raise ValueError(f"no live quote for {symbol} (broker symbol "
+                         f"{broker_sym!r} quote unparseable)")
+    if bid <= 0 or ask <= 0:
+        raise ValueError(f"no live quote for {symbol} (broker symbol "
+                         f"{broker_sym!r} has non-positive bid/ask)")
+    digits = digits_for(broker_sym, bid_s)
+    pip = pip_size(broker_sym, digits)
+    tick = 10 ** (-digits)
+    spread = max(0.0, ask - bid)
+    spread_pips = round(spread / pip, 4) if pip > 0 else 0.0
+    level_pips = broker_min_distance_pips(broker_sym, account, digits)
+    # Every leg must clear the quote by at least one tick even on a
+    # zero-level symbol (the EA rejects a buy stop AT the ask).
+    min_side = max(level_pips, tick / pip if pip > 0 else 0.0)
+    if spread_cushion_pips is None:
+        cushion_pips = STOPEXE_SPREAD_CUSHION_PIPS
+    else:
+        cushion_pips = max(0.0, float(spread_cushion_pips))
+    guard: dict = {}
+    try:
+        import broker_prober
+        guard = broker_prober.get_prober().spread_guard(
+            account, broker_sym, float(gap_pips), min_side, cushion_pips)
+    except Exception as exc:
+        guard = {"ok": True, "known": False, "reason": str(exc)}
+    gap = guard.get("gap_pips") if guard.get("known") else None
+    if gap is None:
+        gap = max(float(gap_pips), round(spread_pips + 2.0 * min_side, 4))
+    each_pips = max(min_side, (float(gap) - spread_pips) / 2.0)
+    dist = each_pips * pip
+    buy_price = round(ask + dist, digits)
+    sell_price = round(bid - dist, digits)
+    if buy_price <= ask:
+        buy_price = round(ask + tick, digits)
+    if sell_price >= bid:
+        sell_price = round(bid - tick, digits)
+    # Protective SL: the desk's 0.5 pip, never inside the broker minimum
+    # or the live spread (same floor stopexe_levels applies).
+    spread_sl_pips = (spread_pips + tick / pip + cushion_pips
+                      if spread > 0 and pip > 0 else 0.0)
+    sl_pips = round(max(float(sl_pips), level_pips, spread_sl_pips), 4)
+    sl_dist = sl_pips * pip
+    buy_sl = round(buy_price - sl_dist, digits)
+    sell_sl = round(sell_price + sl_dist, digits)
+    # TP is optional.  When asked for, floor it at the broker's minimum so
+    # the broker does not reject the pending order for a too-close TP.
+    tp = max(0.0, float(tp_pips or 0.0))
+    tp_eff = max(tp, level_pips) if tp > 0 else 0.0
+    tp_dist = tp_eff * pip
+    buy_tp = round(buy_price + tp_dist, digits) if tp_eff > 0 else 0.0
+    sell_tp = round(sell_price - tp_dist, digits) if tp_eff > 0 else 0.0
+    return {
+        "symbol": symbol,
+        "broker_symbol": broker_sym,
+        "account": account,
+        "bid": bid,
+        "ask": ask,
+        "digits": digits,
+        "pip": pip,
+        "spread": round(spread, digits + 2),
+        "spread_pips": spread_pips,
+        "gap_pips": round(float(gap), 4),
+        "requested_gap_pips": float(gap_pips),
+        "side_distance_pips": round(each_pips, 4),
+        "distance_pips": round(each_pips, 4),
+        "distance_price": round(dist, digits + 2),
+        "buy_price": buy_price,
+        "sell_price": sell_price,
+        "sl_pips": sl_pips,
+        "buy_sl": buy_sl,
+        "sell_sl": sell_sl,
+        "tp_pips": round(tp_eff, 4),
+        "buy_tp": buy_tp,
+        "sell_tp": sell_tp,
+        "spread_guard": guard,
+    }
+
+
+def place_stopexe_news(account: int, symbol: str, lot: float,
+                       buy_orders: int, sell_orders: int,
+                       gap_pips: float,
+                       sl_pips: float = STOPEXE_SL_PIPS,
+                       tp_pips: float = 0.0,
+                       timeout: float = 20.0,
+                       spread_cushion_pips: float | None = None) -> dict:
+    """Arm buy stops AND sell stops around the live price for a release.
+
+    Both sides go out in ONE `send_batch` of PENDING commands, each carrying
+    its protective SL **and** its TP on the same OrderSend - so the whole
+    bracket and its exits rest on the broker together, with no unprotected
+    window and no second MODIFY round trip.  The gap and its spread check
+    come from `stopexe_gap_levels` (the broker probe's spread guard), so a
+    pair with a wider spread on this broker is widened instead of missed.
+
+    `positions` in the news plan is the number of straddles: N buy stops +
+    N sell stops, both at the same levels.
+    """
+    from executor import sender_for
+
+    buy = int(buy_orders)
+    sell = int(sell_orders)
+    if not 0 <= buy <= STOPEXE_MAX_STRADDLES:
+        raise ValueError(f"buy orders must be 0..{STOPEXE_MAX_STRADDLES}")
+    if not 0 <= sell <= STOPEXE_MAX_STRADDLES:
+        raise ValueError(f"sell orders must be 0..{STOPEXE_MAX_STRADDLES}")
+    if buy + sell <= 0:
+        raise ValueError("at least one buy or sell stop is required")
+    lv = stopexe_gap_levels(symbol, account, gap_pips, sl_pips, tp_pips,
+                            spread_cushion_pips)
+    broker_sym = lv["broker_symbol"]
+    digits = lv["digits"]
+    tp_buy = f"{lv['buy_tp']:.{digits}f}" if lv["buy_tp"] else "0"
+    tp_sell = f"{lv['sell_tp']:.{digits}f}" if lv["sell_tp"] else "0"
+    buy_cmd = ("PENDING", broker_sym, "BUYSTOP", f"{lot:.2f}",
+               f"{lv['buy_price']:.{digits}f}",
+               f"{lv['buy_sl']:.{digits}f}", tp_buy,
+               str(STOPEXE_MAGIC), STOPEXE_COMMENT)
+    sell_cmd = ("PENDING", broker_sym, "SELLSTOP", f"{lot:.2f}",
+                f"{lv['sell_price']:.{digits}f}",
+                f"{lv['sell_sl']:.{digits}f}", tp_sell,
+                str(STOPEXE_MAGIC), STOPEXE_COMMENT)
+    sender = sender_for(account)
+    t0 = time.perf_counter()
+    try:
+        results = list(sender.send_batch(*([buy_cmd] * buy + [sell_cmd] * sell),
+                                         timeout=timeout))
+    except Exception as exc:
+        raise ValueError(str(exc))
+    ms = (time.perf_counter() - t0) * 1000.0
+
+    legs: list[dict] = []
+    for i, (ok, detail) in enumerate(results):
+        is_buy = i < buy
+        legs.append({
+            "type": "BUYSTOP" if is_buy else "SELLSTOP",
+            "price": lv["buy_price"] if is_buy else lv["sell_price"],
+            "ok": bool(ok),
+            "ticket": detail.split("|")[1] if ok and "|" in detail else "",
+            "sl": lv["buy_sl"] if is_buy else lv["sell_sl"],
+            "tp": lv["buy_tp"] if is_buy else lv["sell_tp"],
+            "detail": detail,
+        })
+    placed = [leg for leg in legs if leg["ok"]]
+    bad = next((leg for leg in legs if not leg["ok"]), None)
+    if not placed:
+        raise ValueError(f"STOPEXE rejected - {bad['detail'] if bad else 'no ack'}")
+    threading.Thread(target=_log_legs, args=(account, symbol, lot, legs, ms),
+                     daemon=True, name="stopexe-log").start()
+    out = {
+        "symbol": symbol,
+        "broker_symbol": broker_sym,
+        "account": account,
+        "lot": lot,
+        "bid": lv["bid"],
+        "ask": lv["ask"],
+        "spread_pips": lv["spread_pips"],
+        "gap_pips": lv["gap_pips"],
+        "requested_gap_pips": lv["requested_gap_pips"],
+        "side_distance_pips": lv["side_distance_pips"],
+        "buy_price": lv["buy_price"],
+        "sell_price": lv["sell_price"],
+        "buy_sl": lv["buy_sl"],
+        "sell_sl": lv["sell_sl"],
+        "sl_pips": lv["sl_pips"],
+        "tp_pips": lv["tp_pips"],
+        "buy_tp": lv["buy_tp"],
+        "sell_tp": lv["sell_tp"],
+        "spread_guard": lv["spread_guard"],
+        "legs": legs,
+        "ok": len(placed),
+        "orders": buy + sell,
+        "buy_orders": buy,
+        "sell_orders": sell,
+        "n": len(legs),
+        "opened": len(placed),
+        "rejected": len(legs) - len(placed),
+        "ms": round(ms, 1),
+        "tickets": [leg["ticket"] for leg in placed],
+    }
+    if len(placed) == len(legs):
+        out["detail"] = (f"STOPEXE {symbol} {lot:g} - {buy} BUY STOP(S) @ "
+                         f"{lv['buy_price']} SL {lv['buy_sl']} + {sell} SELL "
+                         f"STOP(S) @ {lv['sell_price']} SL {lv['sell_sl']} "
+                         f"· gap {lv['gap_pips']:g}p · TP "
+                         f"{lv['tp_pips']:g}p")
+    else:
+        out["detail"] = (f"PARTIAL {symbol} - {len(placed)}/{len(legs)} stops "
+                         f"placed; rejected: {bad['detail'] if bad else 'no ack'} "
+                         f"- CLOSE deletes the rest")
+    guard = lv.get("spread_guard") or {}
+    if guard.get("widened") and guard.get("reason"):
+        out["detail"] += f" | spread guard: {guard['reason']}"
+    return out
 
 
 def modify_pending_sl(account: int, ticket: str | int, sl: float,

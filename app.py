@@ -1082,6 +1082,35 @@ def api_news_quotes():
     return jsonify({"ok": True, **news_mod.quotes(account)})
 
 
+@app.get("/api/news/spread")
+@rate_limit(max_requests=300, window=60)
+def api_news_spread():
+    """Live spread + effective stop-bracket gap for one symbol.
+
+    The news STOP ORDER panel shows this so the operator sees the spread the
+    broker is quoting NOW and the gap the guard will actually use, instead
+    of a number copied from another broker's screen.
+    """
+    try:
+        account = int(request.args.get("account", 0))
+        gap = float(request.args.get("gap_pips", 0) or 0)
+    except (TypeError, ValueError):
+        return _fail("bad account / gap_pips")
+    if account not in (1, 2):
+        return _fail("account must be 1 or 2")
+    symbol = str(request.args.get("symbol", "")).strip()
+    if not symbol:
+        return _fail("symbol is required")
+    try:
+        broker_sym = resolve_symbol(symbol, account)
+        side = stopexe_mod.broker_min_distance_pips(broker_sym, account)
+        guard = broker_prober.get_prober().spread_guard(
+            account, broker_sym, gap if gap > 0 else None, side)
+    except Exception as exc:
+        return _fail(f"spread probe unavailable: {exc}", code=503)
+    return _ok(guard)
+
+
 @app.get("/api/news/plans")
 @rate_limit(max_requests=300, window=60)
 def api_news_plans():
@@ -1135,8 +1164,8 @@ def api_news_plan():
     if side not in ("BUY", "SELL"):
         return _fail("side must be BUY or SELL (one direction per account)")
     mode = str(d.get("mode", "orders")).lower()
-    if mode not in ("orders", "full_margin"):
-        return _fail("mode must be orders or full_margin")
+    if mode not in ("orders", "full_margin", "stop_order"):
+        return _fail("mode must be orders, full_margin or stop_order")
     try:
         lot = float(d.get("lot", 0))
         positions = int(d.get("positions", d.get("orders", 1)) or 1)
@@ -1146,6 +1175,21 @@ def api_news_plan():
         return _fail("lot out of range")
     if mode == "orders" and not 1 <= positions <= marketexe.MAX_POSITIONS:
         return _fail(f"positions must be 1..{marketexe.MAX_POSITIONS}")
+    if (mode == "stop_order"
+            and not 1 <= positions <= stopexe_mod.STOPEXE_MAX_STRADDLES):
+        return _fail("stop-order pairs must be 1.."
+                     f"{stopexe_mod.STOPEXE_MAX_STRADDLES}")
+    gap_pips = tp_pips = sl_pips = None
+    if mode == "stop_order":
+        try:
+            gap_raw = d.get("gap_pips", d.get("dpips", d.get("distance_pips")))
+            gap_pips = 8.0 if gap_raw in (None, "") else float(gap_raw)
+            tp_raw = d.get("tp_pips", d.get("tp"))
+            tp_pips = 0.0 if tp_raw in (None, "") else float(tp_raw)
+            sl_raw = d.get("sl_pips")
+            sl_pips = None if sl_raw in (None, "") else float(sl_raw)
+        except (TypeError, ValueError):
+            return _fail("bad stop gap / TP / SL (pips)")
     try:
         open_lead_s, close_lag_s = _plan_offsets(d)
     except ValueError as exc:
@@ -1183,7 +1227,7 @@ def api_news_plan():
                          f"on account {account} (trade_mode=0, retcode 10017)")
     except Exception:
         pass
-    if mode == "orders":
+    if mode in ("orders", "stop_order"):
         lot_err = _lot_check(account, broker_sym, lot)
         if lot_err:
             return _fail(lot_err)
@@ -1210,16 +1254,24 @@ def api_news_plan():
         plan = news_mod.plan_event(account, symbol, lot, side, mode,
                                    positions, event,
                                    open_lead_s=open_lead_s,
-                                   close_lag_s=close_lag_s)
+                                   close_lag_s=close_lag_s,
+                                   gap_pips=gap_pips,
+                                   tp_pips=tp_pips,
+                                   sl_pips=sl_pips)
     except ValueError as exc:
         return _fail(str(exc))
     except Exception as exc:
         return _fail(str(exc), code=500)
     at = dt.datetime.fromtimestamp(plan["event_ms"] / 1000.0,
                                    dt.timezone.utc)
-    size = ("FULL MARGIN AUTO (whole free margin, up to 5 positions)"
-            if plan["mode"] == "full_margin"
-            else f"{plan['positions']}x{plan['lot']:g}")
+    if plan["mode"] == "full_margin":
+        size = "FULL MARGIN AUTO (whole free margin, up to 5 positions)"
+    elif plan["mode"] == "stop_order":
+        size = (f"{plan['positions']}x BUY STOP + SELL STOP x{plan['lot']:g} "
+                f"gap {float(plan.get('gap_pips') or 0):g}p "
+                f"TP {float(plan.get('tp_pips') or 0):g}p")
+    else:
+        size = f"{plan['positions']}x{plan['lot']:g}"
     lead = float(plan.get("open_lead_s", 5.0))
     lag = float(plan.get("close_lag_s", 21.0))
     return _ok({"plan": plan,

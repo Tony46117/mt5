@@ -5,11 +5,12 @@
 The panel slides through the next week of events (the feed is factory.py's
 ForexFactory calendar, high impact by default with an opt-out toggle).
 Choosing an event and pressing TRADE opens market positions a configurable
-number of seconds BEFORE the release (5 s by default) - never stop orders,
-never limits.  Only one direction is allowed
-per account: choose BUY or SELL and either a fixed number of positions or
-FULL MARGIN.  Full margin splits the whole free margin across up to five
-step-aligned positions (the affordable total split evenly, so the basket
+number of seconds BEFORE the release (5 s by default) - or, in STOP ORDER
+mode, arms buy stops AND sell stops together around the live quote.  Only
+one direction is allowed per account for the market modes: choose BUY or
+SELL and either a fixed number of positions or FULL MARGIN; STOP ORDER is
+two-sided by design, so it builds both legs.  Full margin splits the whole
+free margin across up to five step-aligned positions (the affordable total split evenly, so the basket
 adds up to the margin) from the broker's exact margin requirement and
 spends whatever that leaves over on smaller top-up positions in the SAME
 concurrent batch; if the broker takes less than planned, one more wave of
@@ -42,6 +43,7 @@ from pathlib import Path
 
 from config import setup_logging
 import marketexe
+import stopexe
 
 log = setup_logging(__name__)
 
@@ -56,6 +58,15 @@ CLOSE_LAG_S = 21.0
 # 1 s .. 1 h after it.
 OPEN_LEAD_MIN_S = 0.0
 OPEN_LEAD_MAX_S = 600.0
+# STOP ORDER mode: buy stops + sell stops armed together at the entry time,
+# `gap_pips` apart across both levels.  The broker probe's spread guard
+# widens a gap that would sit inside the live spread.
+STOP_GAP_MIN_PIPS = 0.1
+STOP_GAP_MAX_PIPS = 1000.0
+STOP_TP_MIN_PIPS = 0.0
+STOP_TP_MAX_PIPS = 5000.0
+STOP_SL_MIN_PIPS = 0.1
+STOP_SL_MAX_PIPS = 1000.0
 CLOSE_LAG_MIN_S = 1.0
 CLOSE_LAG_MAX_S = 3600.0
 # The closer keeps retrying for this long past the plan's close offset: a
@@ -532,6 +543,12 @@ def _public(plan: dict) -> dict:
         "exec_lot": plan.get("exec_lot"),
         "exec_positions": plan.get("exec_positions"),
         "margin_source": plan.get("margin_source"),
+        "gap_pips": plan.get("gap_pips"),
+        "tp_pips": plan.get("tp_pips"),
+        "sl_pips": plan.get("sl_pips"),
+        "buy_orders": plan.get("buy_orders"),
+        "sell_orders": plan.get("sell_orders"),
+        "spread_pips": plan.get("spread_pips"),
         "tickets": plan.get("tickets", []),
     }
 
@@ -593,7 +610,7 @@ def _load() -> None:
             # brackets (buy stops AND sell stops).  Never re-arm a straddle
             # under the new one-direction rules - leave it as history.
             if not row.get("side") or row.get("mode") not in (
-                    "orders", "full_margin"):
+                    "orders", "full_margin", "stop_order"):
                 row["status"] = "expired"
                 row["detail"] = ("legacy stop-order plan - not re-armed; "
                                  "schedule it again as a market trade")
@@ -747,6 +764,17 @@ def _fire(pid: str) -> dict:
                 account, symbol, side, lot,
                 timeout=CONFIG.exec_timeout_seconds,
                 deadline=deadline)
+        elif mode == "stop_order":
+            out = stopexe.place_stopexe_news(
+                account, symbol, lot,
+                int(plan.get("buy_orders") or plan.get("positions") or 1),
+                int(plan.get("sell_orders") or plan.get("positions") or 1),
+                float(plan.get("gap_pips") or 0.0),
+                sl_pips=float(plan.get("sl_pips")
+                              or stopexe.STOPEXE_SL_PIPS),
+                tp_pips=float(plan.get("tp_pips") or 0.0),
+                timeout=max(20.0, CONFIG.exec_timeout_seconds),
+                spread_cushion_pips=plan.get("spread_cushion_pips"))
         else:
             out = marketexe.place_market(
                 account, symbol, side, lot,
@@ -760,16 +788,28 @@ def _fire(pid: str) -> dict:
 
 
 def _wait_flat(account: int, pair: str | None = None,
-               timeout: float = 1.2) -> bool:
-    """True once the terminal's position book reads zero."""
-    from executor import _open_count
+               timeout: float = 1.2, include_pending: bool = False) -> bool:
+    """True once the terminal's position (and optionally pending) book is 0.
+
+    A STOP ORDER plan leaves buy/sell stops resting until they fill, so its
+    closer must wait for the pending book too - verifying only positions
+    would report flat while the bracket still stands on the broker.
+    """
+    from executor import _open_count, _pending_count
+
+    def empty() -> bool:
+        if _open_count(int(account), pair) != 0:
+            return False
+        if include_pending and _pending_count(int(account), pair) != 0:
+            return False
+        return True
 
     deadline = time.monotonic() + max(0.2, float(timeout))
     while time.monotonic() < deadline:
-        if _open_count(int(account), pair) == 0:
+        if empty():
             return True
         time.sleep(0.05)
-    return _open_count(int(account), pair) == 0
+    return empty()
 
 
 def _plan_symbol_positions(plan: dict) -> int | None:
@@ -852,6 +892,7 @@ def _close(plan: dict) -> tuple[float, str]:
     attempts = 0
     last = "no attempt"
     escalated = False
+    stop_mode = str(plan.get("mode", "")) == "stop_order"
     while True:
         attempts += 1
         try:
@@ -863,7 +904,8 @@ def _close(plan: dict) -> tuple[float, str]:
             last = f"{mark}: {row.get('detail')}"
         except Exception as exc:
             last = f"exception: {exc}"
-        if _wait_flat(account, None if escalated else pair, 1.2):
+        if _wait_flat(account, None if escalated else pair, 1.2,
+                      include_pending=stop_mode):
             elapsed = (time.perf_counter() - t0) * 1000.0
             attempts_txt = ("" if attempts == 1
                             else f" - verified flat after {attempts} attempts")
@@ -884,7 +926,10 @@ def _close(plan: dict) -> tuple[float, str]:
 def plan_event(account: int, symbol: str, lot: float, side: str,
                mode: str, positions: int, event: dict,
                open_lead_s: float | None = None,
-               close_lag_s: float | None = None) -> dict:
+               close_lag_s: float | None = None,
+               gap_pips: float | None = None,
+               tp_pips: float | None = None,
+               sl_pips: float | None = None) -> dict:
     """Arm one news event: market entry before the release, flat after it.
 
     `open_lead_s` and `close_lag_s` place this plan's entry/exit around the
@@ -898,6 +943,13 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
     margin and split across up to five step-aligned positions.  Only one
     side may be live on an
     account at a time - a BUY plan blocks a SELL plan until it closes.
+
+    `mode="stop_order"` uses stopexe: `positions` is the number of
+    straddles (N buy stops + N sell stops), `gap_pips` is the price distance
+    between the buy and sell stop levels (the broker probe widens it when
+    the live spread demands it), and `tp_pips` sets each leg's take profit
+    (0 = none).  Both sides are always armed together, so the single-side
+    rule does not apply to this mode.
     """
     _load()
     account = int(account)
@@ -913,13 +965,30 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
     if side not in ("BUY", "SELL"):
         raise ValueError("side must be BUY or SELL - one direction per account")
     mode = str(mode or "orders").lower()
-    if mode not in ("orders", "full_margin"):
-        raise ValueError("mode must be orders or full_margin")
+    if mode not in ("orders", "full_margin", "stop_order"):
+        raise ValueError("mode must be orders, full_margin or stop_order")
     positions = int(positions or 1)
     if mode == "orders" and not 1 <= positions <= marketexe.MAX_POSITIONS:
         raise ValueError(f"positions must be 1..{marketexe.MAX_POSITIONS}")
+    if mode == "stop_order" and not 1 <= positions <= stopexe.STOPEXE_MAX_STRADDLES:
+        raise ValueError("stop-order pairs must be 1.."
+                         f"{stopexe.STOPEXE_MAX_STRADDLES}")
     if mode == "full_margin":
         positions = 0
+    gap = tp = sl = None
+    if mode == "stop_order":
+        gap = STOP_GAP_MIN_PIPS if gap_pips is None else float(gap_pips)
+        tp = 0.0 if tp_pips is None else float(tp_pips)
+        sl = stopexe.STOPEXE_SL_PIPS if sl_pips is None else float(sl_pips)
+        if not STOP_GAP_MIN_PIPS <= gap <= STOP_GAP_MAX_PIPS:
+            raise ValueError(f"stop gap must be {STOP_GAP_MIN_PIPS:g}.."
+                             f"{STOP_GAP_MAX_PIPS:g} pips (got {gap:g})")
+        if not STOP_TP_MIN_PIPS <= tp <= STOP_TP_MAX_PIPS:
+            raise ValueError(f"TP must be {STOP_TP_MIN_PIPS:g}.."
+                             f"{STOP_TP_MAX_PIPS:g} pips (got {tp:g})")
+        if not STOP_SL_MIN_PIPS <= sl <= STOP_SL_MAX_PIPS:
+            raise ValueError(f"SL must be {STOP_SL_MIN_PIPS:g}.."
+                             f"{STOP_SL_MAX_PIPS:g} pips (got {sl:g})")
     lead = OPEN_LEAD_S if open_lead_s is None else float(open_lead_s)
     lag = CLOSE_LAG_S if close_lag_s is None else float(close_lag_s)
     if not OPEN_LEAD_MIN_S <= lead <= OPEN_LEAD_MAX_S:
@@ -939,7 +1008,11 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
         raise ValueError("that release is already over - slide to the next one")
     with _plans_lock:
         for other in _plans.values():
-            if (other.get("account") == account
+            # A stop-order plan is two-sided (buy stops AND sell stops), so
+            # it never conflicts with a directional plan's side rule.
+            if (mode != "stop_order"
+                    and str(other.get("mode", "")) != "stop_order"
+                    and other.get("account") == account
                     and other.get("status") in _ACTIVE_STATUSES
                     and str(other.get("side", "")).upper() in ("BUY", "SELL")
                     and str(other.get("side", "")).upper() != side):
@@ -957,6 +1030,11 @@ def plan_event(account: int, symbol: str, lot: float, side: str,
         "mode": mode,
         "positions": positions,
         "orders": positions,
+        "gap_pips": round(gap, 4) if gap is not None else None,
+        "tp_pips": round(tp, 4) if tp is not None else None,
+        "sl_pips": round(sl, 4) if sl is not None else None,
+        "buy_orders": positions if mode == "stop_order" else None,
+        "sell_orders": positions if mode == "stop_order" else None,
         "closer": True,
         "event_ms": ms,
         "event": {
