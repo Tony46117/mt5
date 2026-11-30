@@ -4134,6 +4134,7 @@ function renderCountdowns(){
    const st=rst[el.getAttribute('data-retry')];
    if(st&&st.next_in!=null)el.textContent='\u00b7 next try '+st.next_in+'s'}}
 setInterval(renderCountdowns,1000);
+document.addEventListener('DOMContentLoaded', render);
 pollLoop(loadNewsPlans,5000);
 pollLoop(refresh,2000);
 """
