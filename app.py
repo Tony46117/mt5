@@ -143,6 +143,17 @@ def authenticate():
         return None                  # public liveness probe; health() redacts
     if request.path.startswith("/api/"):
         return jsonify({"ok": False, "error": "unauthorized"}), 401
+    if request.method == "GET":
+        # A browser with no cookie must never be shown an "Unauthorized"
+        # page: send it to the same URL carrying the token, which this
+        # function turns into a redirect + HttpOnly cookie (the token is
+        # then stripped from the address bar).  curl and other clients
+        # still get 401 on /api/* without the header, so a scanner cannot
+        # read account data or post a trade.
+        args = request.args.to_dict(flat=False)
+        args["token"] = [_API_TOKEN]
+        return redirect(request.path + "?" + urlencode(args, doseq=True),
+                        code=302)
     return ("Unauthorized - open this URL once with ?token=<MT5_API_TOKEN>",
             401, {"Content-Type": "text/plain; charset=utf-8"})
 

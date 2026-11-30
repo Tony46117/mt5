@@ -574,11 +574,13 @@ printf 'MT5_API_TOKEN=%s\n' "$(openssl rand -hex 24)" > keys.txt   # once
 
 `app.py`, `ci_smoke.py` and `tunnel.sh` all read `keys.txt` (the environment
 wins), so a hand-started app and the launcher can never disagree about
-whether the gate is on. Open the printed `https://.../?token=...` once on
-the phone; the token is stored as an HttpOnly cookie and removed from the
-address bar. The launcher refuses to expose the app when no token is
-available (override only for a throwaway test with
-`TUNNEL_ALLOW_ANONYMOUS=1`).
+whether the gate is on. Open the printed `https://.../?token=...` once on the phone; the token is
+stored as an HttpOnly cookie and removed from the address bar. A browser
+that opens a page without the cookie is redirected to the token
+automatically, so the `Unauthorized` page is never shown to a browser -
+only a plain API client without the header gets `401`. The launcher
+refuses to expose the app when no token is available (override only for a
+throwaway test with `TUNNEL_ALLOW_ANONYMOUS=1`).
 
 While it runs the launcher streams `[tunnel]` lines plus the last 40 lines
 of `[app]` (scheduler/executor/news decisions). If a cloudflared is

@@ -97,7 +97,10 @@ Two coding agents are editing this working tree at the same time
   is already running (Ctrl-C then stops watching, not the tunnel), and
   keeps `stop`/`status` behaviour.
 - Auth surface: `/health` stays public; every page/API needs `?token=`
-  once (sets an HttpOnly cookie) or `X-API-Token`. curl example:
+  once (sets an HttpOnly cookie) or `X-API-Token`. A GET page without the
+  cookie is 302'd to the token URL by `authenticate()`, so a browser never
+  sees the "Unauthorized" text - only a tokenless `/api/*` call gets 401.
+  curl example:
   `curl -H "X-API-Token: $(sed -n 's/^MT5_API_TOKEN=//p' keys.txt | head -1)" ...`
 - `bridge.py` never calls the web API (file-based), `run.sh` only probes
   `/health`, so the gate breaks neither.
