@@ -2606,6 +2606,10 @@ function orderModalHTML(n){
     '<input type="number" id="owl'+n+'" step="1" min="0" inputmode="numeric" placeholder="e.g. 1"></div>'+
    '<div class="fgroup"><label>Level · decimal</label>'+
     '<input type="text" id="ofr'+n+'" inputmode="numeric" autocomplete="off" placeholder="e.g. 12165"></div>'+
+   '<div class="fgroup"><label>SL price (0=none)</label>'+
+    '<input type="number" id="osl'+n+'" step="0.00001" min="0" inputmode="decimal" placeholder="0"></div>'+
+   '<div class="fgroup"><label>TP price (0=none)</label>'+
+    '<input type="number" id="otp'+n+'" step="0.00001" min="0" inputmode="decimal" placeholder="0"></div>'+
   '</div>'+
   '<div class="chiprow" id="ochipm'+n+'">'+
    [1,2,3,5,10].map(v=>'<button type="button" class="lchip'+(v===1?' on':'')+'" onclick="setONum('+n+','+v+')">'+v+'</button>').join('')+
@@ -2681,13 +2685,15 @@ async function submitOrder(n){
   const sym=($id('osym'+n)||{}).value||'',typ=($id('otyp'+n)||{}).value||'';
  const lot=parseFloat(($id('olot'+n)||{}).value);
  const whole=($id('owl'+n)||{}).value,frac=($id('ofr'+n)||{}).value;
+ const sl=parseFloat(($id('osl'+n)||{}).value)||0;
+ const tp=parseFloat(($id('otp'+n)||{}).value)||0;
  let cnt=parseInt((($id('onum'+n)||{}).value||'1'),10);
  if(!(cnt>=1&&cnt<=50))cnt=1;
  if(!(lot>0)){f.className='feedback err';f.textContent='lot must be > 0';
   toast('lot must be > 0',false);if(b)b.disabled=false;delete INFLIGHT['o'+n];return}
  f.className='feedback';f.textContent='placing '+typ+' '+sym+(cnt>1?' x'+cnt:'')+' ...';
   try{const j=await post('/api/order',{account:+n,symbol:sym,type:typ,lot:lot,
-    level_whole:whole,level_frac:frac,n:cnt});
+    level_whole:whole,level_frac:frac,n:cnt,sl:sl,tp:tp});
    f.className='feedback ok';
   const got=(j.n||j.ok||1), tk=j.tickets||(j.ticket?[j.ticket]:[]);
   f.textContent='PLACED '+(got>1?got+'/'+cnt+' ':'#'+j.ticket+' ')+typ+' '+sym+' @ '+j.price+' ('+j.ms+' ms)';

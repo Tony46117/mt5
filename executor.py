@@ -504,15 +504,19 @@ class SendCommand:
                          "0", "0", str(magic), comment, timeout=timeout)
 
     def open_pending(self, symbol: str, ptype: str, lot: float, price: float,
+                     sl: float = 0.0, tp: float = 0.0,
                      magic: int = 777002, comment: str = "pend",
                      timeout: float | None = None) -> tuple[bool, str]:
         """Place a pending order: type is BUYLIMIT / BUYSTOP / SELLLIMIT /
-        SELLSTOP and `price` is the trigger level.  The result detail is
+        SELLSTOP and `price` is the trigger level.  `sl` and `tp` are the
+        stop loss and take profit prices (0 = none).  The result detail is
         `price|order_ticket|volume`, same shape as a market fill."""
         mapped = resolve_symbol(symbol, self.inst)
         p = ptype.upper().replace(" ", "").replace("_", "")
+        sl_s = (f"{sl:.8f}" if sl and sl > 0 else "0")
+        tp_s = (f"{tp:.8f}" if tp and tp > 0 else "0")
         return self.send("PENDING", mapped, p, f"{lot:.2f}", f"{price:.8f}",
-                         "0", "0", str(magic), comment, timeout=timeout)
+                         sl_s, tp_s, str(magic), comment, timeout=timeout)
 
     def close_position(self, ticket: str) -> tuple[bool, str]:
         return self.send("CLOSE", str(ticket))

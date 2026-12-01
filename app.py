@@ -1926,12 +1926,55 @@ def api_order():
     why = pending_level_error(ptype, price, bid, ask, min_dist)
     if why:
         return _fail(why)
+    # Optional SL/TP on the pending order itself. 0 / missing = none.
+    sl = 0.0
+    tp = 0.0
+    try:
+        sl = float(d.get("sl", 0) or 0)
+    except (TypeError, ValueError):
+        sl = 0.0
+    try:
+        tp = float(d.get("tp", 0) or 0)
+    except (TypeError, ValueError):
+        tp = 0.0
+    # Also accept whole+frac style for SL/TP (like the level)
+    if sl <= 0:
+        try:
+            sl_whole = float(d.get("sl_whole", 0) or 0)
+        except (TypeError, ValueError):
+            sl_whole = 0.0
+        sl_frac_s = str(d.get("sl_frac", "")).strip().lstrip(".")
+        try:
+            sl_frac = float("0." + sl_frac_s) if sl_frac_s else 0.0
+        except ValueError:
+            sl_frac = 0.0
+        if sl_whole > 0 or sl_frac > 0:
+            sl = round(sl_whole + sl_frac, digits)
+    if tp <= 0:
+        try:
+            tp_whole = float(d.get("tp_whole", 0) or 0)
+        except (TypeError, ValueError):
+            tp_whole = 0.0
+        tp_frac_s = str(d.get("tp_frac", "")).strip().lstrip(".")
+        try:
+            tp_frac = float("0." + tp_frac_s) if tp_frac_s else 0.0
+        except ValueError:
+            tp_frac = 0.0
+        if tp_whole > 0 or tp_frac > 0:
+            tp = round(tp_whole + tp_frac, digits)
+    if sl < 0 or tp < 0:
+        return _fail("SL/TP must be >= 0")
+    if sl > 0:
+        sl = round(sl, digits)
+    if tp > 0:
+        tp = round(tp, digits)
     sender = sender_for(account)
     if n == 1:
         t0 = time.perf_counter()
         try:
             ok, detail = sender.open_pending(symbol, ptype, lot,
-                                             price, timeout=8.0)
+                                             price, sl=sl, tp=tp,
+                                             timeout=8.0)
         except Exception as exc:
             return _fail(str(exc))
         order_ms = (time.perf_counter() - t0) * 1000.0
@@ -1947,7 +1990,7 @@ def api_order():
                     "type": ptype, "n": 1, "ms": round(order_ms, 1)})
     p = ptype.upper().replace(" ", "").replace("_", "")
     commands = [("PENDING", broker_sym, p, f"{lot:.2f}", f"{price:.8f}",
-                 "0", "0", str(777002), "pend") for _ in range(n)]
+                 f"{sl:.8f}", f"{tp:.8f}", str(777002), "pend") for _ in range(n)]
     t0 = time.perf_counter()
     try:
         results = list(sender.send_batch(*commands, timeout=20.0))
