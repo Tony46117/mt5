@@ -1412,11 +1412,15 @@ void ExecuteLine(string line)
       double stops  = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * point;
       double freeze = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_FREEZE_LEVEL) * point;
       double gap    = MathMax(stops, freeze);
+      // Equality is refused too: a level sitting exactly on the quote (or
+      // on the broker's zero stops level) is accepted by MT5 and filled on
+      // the next tick, which is how a SELL LIMIT typed at the live bid came
+      // back as an instant trade on 2026-12-01.
       string why = "";
-      if(ptype == ORDER_TYPE_BUY_LIMIT  && price > ask - gap) why = "buy limit must sit BELOW the ask";
-      if(ptype == ORDER_TYPE_BUY_STOP   && price < ask + gap) why = "buy stop must sit ABOVE the ask";
-      if(ptype == ORDER_TYPE_SELL_LIMIT && price < bid + gap) why = "sell limit must sit ABOVE the bid";
-      if(ptype == ORDER_TYPE_SELL_STOP  && price > bid - gap) why = "sell stop must sit BELOW the bid";
+      if(ptype == ORDER_TYPE_BUY_LIMIT  && price >= ask - gap) why = "buy limit must sit BELOW the ask";
+      if(ptype == ORDER_TYPE_BUY_STOP   && price <= ask + gap) why = "buy stop must sit ABOVE the ask";
+      if(ptype == ORDER_TYPE_SELL_LIMIT && price <= bid + gap) why = "sell limit must sit ABOVE the bid";
+      if(ptype == ORDER_TYPE_SELL_STOP  && price >= bid - gap) why = "sell stop must sit BELOW the bid";
       if(why != "")
         {
          AppendOut(id, "ERR", why + " (bid " + DoubleToString(bid, digits) +

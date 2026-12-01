@@ -93,6 +93,17 @@ def _set_auth_cookie(response):
                         secure=_request_is_https(), path="/")
     return response
 
+def _clean_url() -> str:
+    """This page's URL with every `token` argument removed.
+
+    The token is carried by the HttpOnly cookie after the first visit, so
+    the address bar (and browser history) never keep it.  Other query
+    arguments survive, so /scheduled?day=2 keeps working.
+    """
+    args = request.args.to_dict(flat=False)
+    args.pop("token", None)
+    return request.path + (("?" + urlencode(args, doseq=True)) if args else "")
+
 _rate_limit_store: dict[str, list[float]] = {}
 _rate_lock = threading.Lock()
 
@@ -128,37 +139,30 @@ def authenticate():
     if supplied and hmac.compare_digest(supplied.encode("utf-8"),
                                         _API_TOKEN.encode("utf-8")):
         g.auth_ok = True
-        token_in_url = bool(request.args.get("token"))
-        if token_in_url and request.method == "GET" and not request.path.startswith("/api/"):
-            # Keep the token out of browser history / the address bar after
-            # the first visit: the cookie carries it from here on.  Redirect
-            # to a plain-path URL so a browser tab never ends up on
-            # "/scheduled?token=..." or "/panel?token=..." - the address bar
-            # always shows the clean path and the HttpOnly cookie does the
-            # auth from the next request on.
-            g.auth_from_query = token_in_url
+        if (request.args.get("token") and request.method == "GET"
+                and not request.path.startswith("/api/")):
+            # The token arrived in the URL: set the HttpOnly cookie AND send
+            # the browser to the same page without it, so the address bar
+            # never keeps "?token=...".  Dropping this redirect (2026-11-30)
+            # left every tab on the token URL and, worse, made the no-token
+            # branch below redirect to a URL that still had no token - an
+            # endless 302 loop the browser reports as a broken tunnel.
+            g.auth_from_query = True
+            return redirect(_clean_url(), code=302)
         return None
     if request.path == "/health":
         return None                  # public liveness probe; health() redacts
     if request.path.startswith("/api/"):
         return jsonify({"ok": False, "error": "unauthorized"}), 401
-    if request.method == "GET":
+    if request.method == "GET" and not request.args.get("token"):
         # A browser with no cookie must never be shown an "Unauthorized"
-        # page: send it to the same URL carrying the token, which this
-        # function turns into a redirect + HttpOnly cookie (the token is
-        # then stripped from the address bar).  curl and other clients
-        # still get 401 on /api/* without the header, so a scanner cannot
-        # read account data or post a trade.
+        # page: send it once to the same URL carrying the token, which the
+        # branch above turns into a cookie + a redirect back to the clean
+        # path.  A request that ALREADY carries a token (i.e. a wrong one)
+        # is never redirected again - that is what caused the loop.
         args = request.args.to_dict(flat=False)
         args["token"] = [_API_TOKEN]
-        target = request.path
-        if request.query_string:
-            qs = request.query_string.decode("utf-8")
-            # Strip every token= occurrence so the browser never lands on
-            # /scheduled?token=... (a browser keeps the query string, so the
-            # tab URL keeps looking like it is not loaded).
-            qs = qs.replace("token=", "")
-            target += "?" + qs if qs and qs != "token" else ""
+        target = request.path + "?" + urlencode(args, doseq=True)
         return redirect(target, code=302)
     return ("Unauthorized - open this URL once with ?token=<MT5_API_TOKEN>",
             401, {"Content-Type": "text/plain; charset=utf-8"})
@@ -1794,6 +1798,54 @@ def api_trade():
                 "tickets": tickets, "ok": ok_cnt, "n": n,
                 "ms": round(order_ms, 1)})
 
+def _pending_min_distance(broker_symbol: str, account: int,
+                          digits: int) -> float:
+    """Broker minimum distance (price) for a resting order on this symbol.
+
+    SYMBOL_TRADE_STOPS_LEVEL / FREEZE_LEVEL are in points; one point is the
+    floor even when the broker reports 0, so a level sitting exactly on the
+    quote is always refused.
+    """
+    points = 1
+    try:
+        from stopexe import symbol_trade_levels
+        lv = symbol_trade_levels(broker_symbol, account)
+        points = max(1, int(lv.get("stops_level") or 0),
+                     int(lv.get("freeze_level") or 0))
+    except Exception:
+        pass
+    return points * (10 ** -max(0, int(digits)))
+
+
+def pending_level_error(ptype: str, price: float, bid: float, ask: float,
+                        min_dist: float = 0.0) -> str | None:
+    """Why this pending level would fill the moment it is placed, or None.
+
+    A BUY LIMIT belongs BELOW the ask, a BUY STOP above it, a SELL LIMIT
+    above the bid and a SELL STOP below it.  A level on the market side of
+    that line (including exactly on it) is accepted by some brokers and
+    filled on the next tick - which is how 10 sell limits typed at 3654
+    came back as instant trades.  Refuse it here with the side it needs.
+    """
+    p = str(ptype or "").upper().replace(" ", "").replace("_", "")
+    if bid <= 0 or ask <= 0:
+        return "no live quote - cannot check the level"
+    d = max(0.0, float(min_dist or 0.0))
+    if p == "BUYLIMIT" and price > ask - d:
+        return (f"BUY LIMIT {price:g} must sit BELOW the ask {ask:g} - at or "
+                f"above it the market fills it instantly")
+    if p == "BUYSTOP" and price < ask + d:
+        return (f"BUY STOP {price:g} must sit ABOVE the ask {ask:g} - at or "
+                f"below it the market fills it instantly")
+    if p == "SELLLIMIT" and price < bid + d:
+        return (f"SELL LIMIT {price:g} must sit ABOVE the bid {bid:g} - at or "
+                f"below it the market fills it instantly")
+    if p == "SELLSTOP" and price > bid - d:
+        return (f"SELL STOP {price:g} must sit BELOW the bid {bid:g} - at or "
+                f"above it the market fills it instantly")
+    return None
+
+
 @app.post("/api/order")
 @rate_limit(max_requests=300, window=60)
 def api_order():
@@ -1857,11 +1909,23 @@ def api_order():
         except ValueError:
             return _fail("bad level (decimal)")
         price = whole + frac
-    bid = float(spots[broker_sym][0])
-    digits = len(f"{bid}".split(".")[1]) if "." in f"{bid}" else 0
+    bid_s = str(spots[broker_sym][0])
+    ask_s = str(spots[broker_sym][1])
+    try:
+        bid, ask = float(bid_s), float(ask_s)
+    except (TypeError, ValueError):
+        return _fail("no live quote for " + symbol)
+    # Digits come from the QUOTE STRING, not from the float: "1.09150" keeps
+    # its trailing zero while float 1.0915 does not, and rounding a 5-digit
+    # pair to 4 decimals moves the level a whole pip.
+    digits = len(bid_s.split(".")[1]) if "." in bid_s else 0
     if price <= 0:
         return _fail("level required (whole number + decimal)")
     price = round(price, digits)
+    min_dist = _pending_min_distance(broker_sym, account, digits)
+    why = pending_level_error(ptype, price, bid, ask, min_dist)
+    if why:
+        return _fail(why)
     sender = sender_for(account)
     if n == 1:
         t0 = time.perf_counter()

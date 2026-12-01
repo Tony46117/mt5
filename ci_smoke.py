@@ -1231,6 +1231,101 @@ def order_magic_guard() -> None:
         "EA must refuse magic 0 on both OPEN and PENDING"
 
 
+def pending_level_guard() -> None:
+    """A resting order whose level the market already reached is refused.
+
+    On 2026-12-01 ten SELL LIMITs typed at 3654 went to the terminal as
+    SELL LIMITs at the live bid and filled on the next tick.  The level is
+    now checked against the live quote before anything is written: wrong
+    side (or exactly on it) is a refusal with the side it needs, not a
+    trade.  The EA refuses equality too, so a hand-written command file
+    cannot bypass the panel.
+    """
+    import app
+
+    err = app.pending_level_error
+    bid, ask = 3645.16, 3645.46
+    good = [("SELLLIMIT", 3654.0), ("SELLLIMIT", 3645.40),
+            ("BUYLIMIT", 3640.0), ("BUYSTOP", 3649.0),
+            ("SELLSTOP", 3641.0)]
+    for ptype, price in good:
+        assert err(ptype, price, bid, ask, 0.01) is None, \
+            f"{ptype} {price} is a valid resting level and must be allowed"
+    bad = [("SELLLIMIT", bid), ("SELLLIMIT", 3600.0),
+           ("BUYLIMIT", ask), ("BUYLIMIT", 3700.0),
+           ("BUYSTOP", ask), ("BUYSTOP", 3600.0),
+           ("SELLSTOP", bid), ("SELLSTOP", 3700.0)]
+    for ptype, price in bad:
+        why = err(ptype, price, bid, ask, 0.01)
+        assert why, f"{ptype} {price} would fill instantly and must be refused"
+        assert "instantly" in why, why
+
+    ea = Path(__file__).with_name("SpotDump.mq5").read_text(
+        encoding="utf-8", errors="replace")
+    for line in ("price >= ask - gap", "price <= ask + gap",
+                 "price <= bid + gap", "price >= bid - gap"):
+        assert line in ea, f"EA must refuse a level sitting exactly on the quote ({line})"
+
+
+def auth_redirect(base: str) -> None:
+    """The token URL must land on a clean page - never loop.
+
+    A GET page with no cookie is redirected once to the same URL carrying
+    the token; that request sets the HttpOnly cookie and redirects back to
+    the plain path.  The 2026-11-30 version redirected to a URL that still
+    had no token, so a browser spun between two 302s and reported the
+    tunnel as broken.
+    """
+    import http.client
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+            return None
+
+    token = (os.getenv("MT5_API_TOKEN", "").strip() or _keys_file_token())
+    if not token:
+        return                       # gate off: nothing to redirect
+    host = base.split("://", 1)[1]
+
+    def get(path: str, cookie: str = ""):
+        conn = http.client.HTTPConnection(host, timeout=10)
+        headers = {"Cookie": cookie} if cookie else {}
+        conn.request("GET", path, headers=headers)
+        resp = conn.getresponse()
+        body = resp.read()
+        out = (resp.status, resp.getheader("Location") or "",
+               resp.getheader("Set-Cookie") or "", body)
+        conn.close()
+        return out
+
+    # 1. no cookie -> 302 whose Location really carries the token
+    status, location, _cookie, _body = get("/scheduled")
+    assert status == 302, f"no-token page returned {status}, expected 302"
+    assert "token=" in location, f"redirect {location!r} carries no token - that is a loop"
+    assert not location.endswith("token=") and "token=&" not in location, location
+
+    # 2. the token URL itself -> 302 to the SAME path, cookie set, no token
+    status, location, cookie, _body = get(location)
+    assert status == 302, f"token URL returned {status}, expected 302 to the clean path"
+    assert "token=" not in location, f"{location!r} still carries the token"
+    assert location.rstrip("/").endswith("/scheduled"), location
+    assert "mt5_token=" in cookie, "the token URL did not set the auth cookie"
+
+    # 3. with the cookie the clean path answers 200 - no loop, no 401
+    jar = cookie.split(";", 1)[0]
+    status, _location, _cookie, body = get(location, cookie=jar)
+    assert status == 200, f"clean page with the cookie returned {status}"
+    assert b"SCHEDULED TRADES" in body, "cookie session did not render the page"
+
+    # 4. a wrong token is a plain 401, never another redirect
+    status, location, _cookie, _body = get("/scheduled?token=wrong")
+    assert status == 401 and not location, f"wrong token gave {status} -> {location}"
+
+    # 5. an API call without a token is 401, not a redirect to HTML
+    status, location, _cookie, _body = get("/api/clock")
+    assert status == 401 and not location, f"/api/clock gave {status} -> {location}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Boot the panel and check every page renders")
     ap.add_argument("--port", type=int, default=8010)
@@ -1394,6 +1489,22 @@ def main() -> int:
         except Exception as exc:                       # noqa: BLE001 - reported below
             failures.append(f"margin currency guard: {exc}")
             print(f"FAIL margin    <- {exc}", file=sys.stderr)
+
+        try:
+            pending_level_guard()
+            print("OK   levels    <- a resting level at/through the market is "
+                  "refused, not filled")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"pending level guard: {exc}")
+            print(f"FAIL levels   <- {exc}", file=sys.stderr)
+
+        try:
+            auth_redirect(base)
+            print("OK   auth      <- token URL redirects to a clean page once "
+                  "(no 302 loop, API stays 401)")
+        except Exception as exc:                       # noqa: BLE001 - reported below
+            failures.append(f"auth redirect: {exc}")
+            print(f"FAIL auth     <- {exc}", file=sys.stderr)
 
         try:
             order_magic_guard()

@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Public tunnel launcher for the MT5 web terminal.
 #
-#   ./tunnel.sh              # cloudflared, prints the link, then a live
-#                            # latency line per probe (tunnel / local app)
+#   ./tunnel.sh              # cloudflared: start it in the background,
+#                            # print the public link once, and exit
 #   ./tunnel.sh ngrok
 #   ./tunnel.sh cloudflare
-#   ./tunnel.sh latency      # only the meter, for a tunnel already running
+#   ./tunnel.sh latency      # measure the running tunnel (opt-in meter)
 #   ./tunnel.sh improve      # measure, then test a faster cloudflared flag
 #   ./tunnel.sh status
 #   ./tunnel.sh stop
+#
+# The tunnel is DETACHED: this script prints the link and returns to the
+# prompt, and the tunnel keeps serving until `./tunnel.sh stop`.  Nothing is
+# streamed to the terminal - the provider log stays in data/tunnel/ and
+# `./tunnel.sh latency` is the on-demand measurement.
 #
 # The app stays bound to 127.0.0.1; both providers connect to it locally.
 # When MT5_API_TOKEN is exported here (and app.py was started with it),
@@ -19,7 +24,8 @@
 #   MT5_WEB_HOST / MT5_WEB_PORT       local app address (127.0.0.1:8000)
 #   MT5_API_TOKEN                     bearer token enforced by app.py
 #   TUNNEL_ALLOW_ANONYMOUS=1          allow a public URL with no token
-#   TUNNEL_METER=0                    start the tunnel without the meter
+#   TUNNEL_METER=1                    also run the latency meter after
+#                                     printing the link (default: off)
 #   TUNNEL_PING_INTERVAL              seconds between probes (default 1)
 #   TUNNEL_PYTHON                     interpreter for tunnel_latency.py
 #   NGROK_REGION                      us, eu, ap, au, sa, jp, in (config)
@@ -54,9 +60,9 @@ usage() {
   cat <<'EOF'
 usage: ./tunnel.sh [cloudflare|ngrok|auto|latency|improve|status|stop]
 
-  (no argument)  cloudflared by default: print the link, then one latency
-                 line per probe (tunnel round trip / local app / p50 / p95)
-  latency        only the meter, for the tunnel that is already running
+  (no argument)  cloudflared by default: start it in the background, print
+                 the link, and return to the prompt (no log stream)
+  latency        measure the tunnel that is already running
   improve        measure the tunnel, test a throwaway tunnel with a
                  candidate cloudflared flag, keep the faster one in
                  data/tunnel/cloudflared.flags (used on the next start)
@@ -136,34 +142,57 @@ stop_pidfile() {
   rm -f "$file"
 }
 
-ACTIVE_PIDFILE=""
-cleanup_tunnel() {
-  [ -n "$ACTIVE_PIDFILE" ] && stop_pidfile "$ACTIVE_PIDFILE"
-}
-
-# ---- latency meter -------------------------------------------------------
-# The link is printed once, then the window shows one line per probe: the
-# round trip through Cloudflare, the same request against the local app, and
-# a rolling p50/p95.  That is what a click actually pays, sample by sample.
-# The provider log stays on disk for the moment something breaks.
+# ---- starting / stopping -------------------------------------------------
+# The tunnel runs DETACHED (setsid + its own log file): this script prints
+# the link and exits, so there is no continuous log to scroll and nothing
+# dies when the terminal closes.  `./tunnel.sh stop` is the only thing that
+# stops it.
 PYTHON="${TUNNEL_PYTHON:-python3}"
 METER_INTERVAL="${TUNNEL_PING_INTERVAL:-1}"
 
-meter() {  # meter <url> <pidfile> <own 0|1> <tunnel-keeps-running-note 0|1>
-  local url="$1" pidfile="$2" own="$3" keep="$4"
-  if [ "${TUNNEL_METER:-1}" = "0" ] || ! command -v "$PYTHON" >/dev/null 2>&1; then
-    say "latency meter off (TUNNEL_METER=0 or no $PYTHON); log: $STATE_DIR"
-    if [ "$own" = "1" ]; then
-      wait "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null || true
-    fi
+spawn_detached() {  # spawn_detached <log> <pidfile> <cmd...>
+  local log="$1" pidfile="$2"
+  shift 2
+  : >"$log"
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@" >"$log" 2>&1 </dev/null &
+  else
+    nohup "$@" >"$log" 2>&1 </dev/null &
+  fi
+  printf '%s\n' "$!" >"$pidfile"
+}
+
+cf_url_from_log() {
+  sed -n 's#.*\(https://[a-z0-9-]*\.trycloudflare\.com\).*#\1#p' "$1" \
+    2>/dev/null | head -n 1
+}
+
+cf_wait_url() {  # cf_wait_url <log> <pidfile> <seconds>
+  local log="$1" pidfile="$2" secs="$3" i url=""
+  for i in $(seq 1 $((secs * 4))); do
+    url="$(cf_url_from_log "$log")"
+    [ -n "$url" ] && { printf '%s' "$url"; return 0; }
+    kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null || return 1
+    sleep 0.25
+  done
+  return 1
+}
+
+# ---- latency meter (opt-in) ----------------------------------------------
+# Off by default: one line per probe forever is exactly the continuous log
+# the operator does not want.  `./tunnel.sh latency` runs it on demand.
+meter() {  # meter <url>
+  local url="$1"
+  if [ "${TUNNEL_METER:-0}" != "1" ]; then
+    say "measure it  : ./tunnel.sh latency   (live tunnel/local round trip)"
     return 0
   fi
-  local args=(--state-dir "$STATE_DIR" watch --url "$url" --local "$BASE"
-              --interval "$METER_INTERVAL")
-  [ "$keep" = "1" ] && args+=(--keep)
-  # backgrounded so this shell can always reap the meter (and `stop` can
-  # find it); Ctrl-C still reaches both through the terminal's process group
-  "$PYTHON" "$HERE/tunnel_latency.py" "${args[@]}" &
+  if ! command -v "$PYTHON" >/dev/null 2>&1; then
+    say "latency meter off (no $PYTHON); log: $STATE_DIR"
+    return 0
+  fi
+  "$PYTHON" "$HERE/tunnel_latency.py" --state-dir "$STATE_DIR" watch \
+    --url "$url" --local "$BASE" --interval "$METER_INTERVAL" --keep &
   local mpid=$!
   printf '%s\n' "$mpid" >"$STATE_DIR/meter.pid"
   wait "$mpid" || true
@@ -217,10 +246,7 @@ start_ngrok() {
 
   local log="$STATE_DIR/ngrok.log" pidfile="$STATE_DIR/ngrok.pid"
   say "starting ngrok -> $BASE (region ${NGROK_REGION:-default}) ..."
-  ngrok "${args[@]}" >"$log" 2>&1 &
-  echo $! >"$pidfile"
-  ACTIVE_PIDFILE="$pidfile"
-  trap cleanup_tunnel INT TERM EXIT
+  spawn_detached "$log" "$pidfile" ngrok "${args[@]}"
 
   local url="" i
   for i in $(seq 1 80); do
@@ -231,10 +257,14 @@ start_ngrok() {
   done
   if [ -z "$url" ]; then
     tail -n 20 "$log" >&2 || true
+    stop_pidfile "$pidfile"
     die "ngrok did not publish a URL (see $log)"
   fi
   print_access "$url"
-  meter "$url" "$pidfile" 1 0
+  say ""
+  say "the tunnel is running in the background; it stays up after this"
+  say "script exits.  ./tunnel.sh stop   stops it"
+  meter "$url"
 }
 
 start_cloudflare() {
@@ -242,12 +272,11 @@ start_cloudflare() {
   local args=(tunnel) url="" named="" log="$STATE_DIR/cloudflared.log"
   local pidfile="$STATE_DIR/cloudflared.pid"
   if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; then
-    say "a cloudflared tunnel is already running (pid $(cat "$pidfile")) - attaching the meter."
+    say "a cloudflared tunnel is already running (pid $(cat "$pidfile"))."
     url="$(running_url)"
     [ -n "$url" ] || die "the running cloudflared has no published URL in $log"
     print_access "$url"
-    trap 'exit 130' INT TERM
-    meter "$url" "$pidfile" 0 1
+    meter "$url"
     return 0
   fi
   if [ -n "${CF_TUNNEL_TOKEN:-}" ]; then
@@ -271,39 +300,50 @@ start_cloudflare() {
   [ -n "$named" ] && [ -n "${CF_HOSTNAME:-}" ] && url="https://${CF_HOSTNAME}"
 
   say "starting cloudflared -> $BASE ..."
-  cloudflared "${args[@]}" >"$log" 2>&1 &
-  echo $! >"$pidfile"
-  ACTIVE_PIDFILE="$pidfile"
-  trap 'cleanup_tunnel; exit 130' INT TERM
-  trap cleanup_tunnel EXIT
+  spawn_detached "$log" "$pidfile" cloudflared "${args[@]}"
 
   if [ -n "$named" ] && [ -z "$url" ]; then
     sleep 2
     kill -0 "$(cat "$pidfile")" 2>/dev/null \
-      || { tail -n 30 "$log" >&2 || true; die "cloudflared exited (see $log)"; }
-    say "named tunnel started; set CF_HOSTNAME to print its public URL."
-    say "local app  : $BASE"
-    say "latency    : ./tunnel.sh latency  (needs the URL)"
-    wait "$(cat "$pidfile")"
+      || { tail -n 30 "$log" >&2 || true; stop_pidfile "$pidfile";
+           die "cloudflared exited (see $log)"; }
+    say "named tunnel started in the background; set CF_HOSTNAME to print"
+    say "its public URL.  local app: $BASE"
     return 0
   fi
 
-  local i
-  for i in $(seq 1 120); do
-    if [ -z "$url" ]; then
-      url="$(sed -n 's#.*\(https://[a-z0-9-]*\.trycloudflare\.com\).*#\1#p' \
-             "$log" 2>/dev/null | head -n 1)"
-    fi
-    [ -n "$url" ] && break
-    kill -0 "$(cat "$pidfile")" 2>/dev/null || break
-    sleep 0.25
-  done
+  url="$(cf_wait_url "$log" "$pidfile" 30)" || true
   if [ -z "$url" ]; then
     tail -n 30 "$log" >&2 || true
+    stop_pidfile "$pidfile"
     die "cloudflared did not publish a URL (see $log)"
   fi
+
+  # A quick tunnel that publishes a URL can still be unable to carry
+  # traffic: on networks that drop UDP the QUIC precheck fails and every
+  # request comes back as Cloudflare error 1033.  cloudflared's own precheck
+  # reports TCP as healthy, so restart once over http2 instead of leaving a
+  # dead link on screen.
+  if grep -q "QUIC connection failed" "$log" 2>/dev/null \
+     && ! printf '%s' "${args[*]}" | grep -q -- "--protocol"; then
+    say "quic is blocked here - restarting the tunnel over http2 ..."
+    stop_pidfile "$pidfile"
+    sleep 1
+    spawn_detached "$log" "$pidfile" cloudflared tunnel --url "$BASE" \
+      --no-autoupdate --protocol http2 "${extra[@]}"
+    url="$(cf_wait_url "$log" "$pidfile" 30)" || true
+    if [ -z "$url" ]; then
+      tail -n 30 "$log" >&2 || true
+      stop_pidfile "$pidfile"
+      die "cloudflared did not publish a URL over http2 (see $log)"
+    fi
+  fi
+
   print_access "$url"
-  meter "$url" "$pidfile" 1 0
+  say ""
+  say "the tunnel is running in the background; it stays up after this"
+  say "script exits.  ./tunnel.sh stop   stops it"
+  meter "$url"
 }
 
 choose_provider() {

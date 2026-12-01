@@ -2623,7 +2623,7 @@ function openOrderModal(n){
  MODAL_ACC=n;
  $id('modalBody').innerHTML=orderModalHTML(n);
  const sel=$id('osym'+n);
- const fromPanel=(((P||{}).accounts||{})['1']||{}).spreads||{};
+ const fromPanel=(((P||{}).accounts||{})[String(n)]||{}).spreads||{};
  const paint=function(keys){
   const cur=sel.value;
   sel.innerHTML=keys.map(k=>'<option'+(k===cur?' selected':'')+'>'+esc(k)+'</option>').join('');
@@ -2631,22 +2631,44 @@ function openOrderModal(n){
  };
  paint(execSymbols(Object.keys(fromPanel)));
  $id('modalBg').classList.add('open');
+ /* Prefill the level from the live quote ONCE, and never after the operator
+    has typed in either box.  The modal used to fire three concurrent
+    /api/spots requests; over the tunnel (~1.2 s each) a late reply reset
+    "whole" from 3654 back to the bid's 3645, so the order went out at the
+    market price and filled instantly. */
+ const touched={w:false,f:false};
+ const bind=function(el,key){
+  if(!el)return;
+  const mark=function(){touched[key]=true};
+  el.addEventListener('input',mark);
+  el.addEventListener('change',mark);
+  el.addEventListener('keydown',mark);
+ };
+ bind($id('owl'+n),'w');bind($id('ofr'+n),'f');
+ let prefilled=false;
+ const applyQuote=function(row){
+  if(!row||!row.bid)return;
+  const w=$id('owl'+n),f=$id('ofr'+n);
+  if(!prefilled&&!touched.w&&!touched.f){
+   const wf=splitLevel(row.bid);
+   if(w)w.value=wf[0];if(f)f.value=wf[1];
+   prefilled=true;
+  }
+  const hint=$id('ohint'+n);
+  if(hint)hint.innerHTML=otypeHint(n)+'  ·  <b>live bid '+esc(row.bid)+
+   '</b> ask '+esc(row.ask);
+ };
  const fill=function(){
   const sym=sel.value;if(!sym)return;
   api('/api/spots').then(function(j){
-   const row=(j.spots||{})[sym];if(!row||!row.bid)return;
-   const wf=splitLevel(row.bid);
-   const w=$id('owl'+n),f=$id('ofr'+n);
-   if(w)w.value=wf[0];if(f)f.value=wf[1];
-   $id('ohint'+n).innerHTML=otypeHint(n)+'  ·  <b>live bid '+esc(row.bid)+
-    '</b> ask '+esc(row.ask);
+   applyQuote((j.spots||{})[sym]);
   }).catch(function(){})};
  // working even when the panel cache is stale: top up the pair list live
  api('/api/spots').then(function(j){
   const keys=execSymbols(Object.keys(j.spots||{}).filter(k=>j.spots[k]&&j.spots[k].bid));
   if(keys.length)paint(keys);
-  fill();
- }).catch(function(){fill()});
+  applyQuote((j.spots||{})[sel.value]);
+ }).catch(function(){});
  sel.onchange=fill;
  $id('otyp'+n).onchange=function(){$id('ohint'+n).innerHTML=otypeHint(n)};
  const onm=$id('onum'+n);

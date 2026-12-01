@@ -105,6 +105,45 @@ Two coding agents are editing this working tree at the same time
 - `bridge.py` never calls the web API (file-based), `run.sh` only probes
   `/health`, so the gate breaks neither.
 
+## Wrong-side pending orders + token-url loop (2026-12-01, Freebuff)
+
+- Symptom: 10 SELL LIMITs "at 3654" instantly became trades. The EA log and
+  `exec_audit.log` show every leg went out as `SELLLIMIT XAUUSDc 0.01
+  3645.16000000` - the live bid, not the typed level.
+- Cause 1 (panel): `openOrderModal` fired THREE concurrent `/api/spots`
+  requests and each reply wrote the level boxes. Over the tunnel (~1.2 s per
+  reply) a late one reset 3654 back to the bid. It now prefills once and
+  never after the operator has touched either box; the symbol list also
+  comes from that account's spreads (it was hardcoded to account 1).
+- Cause 2 (no server check): `/api/order` sent whatever level arrived.
+  `pending_level_error()` now refuses a level on the market side of the
+  live quote (floored at the broker's stops/freeze points) - "SELL LIMIT
+  3645.16 must sit ABOVE the bid 3645.16 - at or below it the market fills
+  it instantly". Digits now come from the quote STRING: float 1.0915 lost
+  its trailing zero and moved a 5-digit pair a whole pip.
+- Cause 3 (EA): the boundary check used `<`/`>`, so a level exactly on the
+  quote passed - and MT5 fills a sell limit at the bid. `SpotDump.mq5` now
+  refuses equality on all four pending types. Terminals need the rebuilt
+  EA for that half; the Python guards already refuse it.
+- `ci_smoke.py`: additive `pending_level_guard()` and `auth_redirect()`.
+- Tunnel: commit 26bac7b dropped the token redirect but kept the no-token
+  branch, which redirected to the same URL WITHOUT a token - an endless
+  302 loop (ERR_TOO_MANY_REDIRECTS). `/health` stayed 200, so it read as a
+  network fault. `authenticate()` now sets the cookie and redirects to the
+  clean path once, never re-redirects a request that already carries a
+  token, and `/api/*` still 401s.
+- `tunnel.sh`: the tunnel is DETACHED (setsid) - it prints the link and
+  returns to the prompt, with NO continuous log. The meter is opt-in
+  (`TUNNEL_METER=1` or `./tunnel.sh latency`) and the tunnel stays up after
+  the script exits (`./tunnel.sh stop` to end it). If cloudflared's QUIC
+  precheck fails it restarts once over `--protocol http2` - the QUIC path
+  here published a URL that answered Cloudflare 1033.
+- Stop-order news module: verified end to end (arms at its own
+  `stop_lead_s`, 2 pairs -> 2 BUY STOP + 2 SELL STOP at 0.02 with SL/TP on
+  the same OrderSend, closer deletes the pendings at T+lag). No change.
+- `app.py` was restarted (no `MT5_MACHINE_KEY`, same as the bridge) so the
+  fixes are live; `ci_smoke.py` passes and `session.json` was unchanged.
+
 ## Both
 
 - Check `git status` / `git diff` before staging or committing; only stage
