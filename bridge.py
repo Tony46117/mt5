@@ -327,8 +327,6 @@ class Supervisor:
         self._scrubbed_for_start: dict[int, float] = {}
         self._sess_stamp = session.file_stamp()
         self._sess_changed_at = 0.0
-        self._sess_write_scheduled = False
-        self._sess_write_at = 0.0
         self._fast_frame = False
         self._restart_noticed: set[int] = set()
         self._warned_srv: set[tuple[int, str]] = set()
@@ -602,32 +600,24 @@ class Supervisor:
                 if login == expected:
                     st.ever_session = True
                 elif not expected and login:
-                    accs = _session_accounts()
-                    a = accs.get(inst, {})
-                    a["login"] = login
-                    if h.get("server"):
-                        a["server"] = h["server"]
-                    known = known_accounts.get(login)
-                    if known:
-                        a["password"] = known["password"]
-                        if known.get("server"):
-                            a["server"] = known["server"]
-                    else:
-                        try:
-                            known_accounts.remember(login, "", a.get("server", ""))
-                        except ValueError:
-                            pass
-                    accs[inst] = a
-                    session.set_accounts(accs, persist=True)
+                    a = dict(_session_accounts().get(inst) or {})
+                    known = known_accounts.get(login) or {}
+                    server = (known.get("server")
+                              or session.sanitize_server(
+                                  login, str(h.get("server")
+                                             or a.get("server") or "")))
+                    password = known.get("password") or a.get("password", "")
+                    session.update_accounts(
+                        {inst: {"login": login, "password": password,
+                                "server": server}}, persist=True)
                     try:
-                        known_accounts.remember(login, a.get("password", ""),
-                                                a.get("server", ""))
+                        known_accounts.remember(login, password, server)
                     except ValueError:
                         pass
                     self.log(f"{YELLOW}terminal {inst} live in account {login} - "
                              f"session adopted (was unset), whole software follows{RESET}")
                     log.warning(f"terminal {inst}: adopted account {login} "
-                                f"(server {a.get('server')}) - password unknown; "
+                                f"(server {server}) - password unknown; "
                                 f"run 'python session.py --seed' if auto-relogin "
                                 f"into it is ever needed")
                     st.login = login
@@ -644,8 +634,7 @@ class Supervisor:
                     # period after a session write is enough.
                     if (b == "live" and not fresh_session
                             and time.monotonic() - self._sess_changed_at > ADOPT_QUIET_S):
-                        accs = _session_accounts()
-                        a = accs.get(inst, {})
+                        a = dict(_session_accounts().get(inst) or {})
                         # Adopt ONLY an empty slot.  Rewriting a filled slot
                         # to whatever the terminal happens to be showing is
                         # how a demo login left behind by a test run became
@@ -654,25 +643,26 @@ class Supervisor:
                         # wrong (identity_ok false) instead of silently
                         # becoming the truth.
                         if not a.get("login") and login:
-                            a["login"] = login
-                            if h.get("server"):
-                                a["server"] = h["server"]
-                            known = known_accounts.get(login)
-                            if known:
-                                a["password"] = known["password"]
-                                if known.get("server"):
-                                    a["server"] = known["server"]
-                            session.set_accounts(accs, persist=True)
+                            known = known_accounts.get(login) or {}
+                            server = (known.get("server")
+                                      or session.sanitize_server(
+                                          login, str(h.get("server")
+                                                     or a.get("server") or "")))
+                            password = (known.get("password")
+                                        or a.get("password", ""))
+                            session.update_accounts(
+                                {inst: {"login": login,
+                                        "password": password,
+                                        "server": server}}, persist=True)
                             try:
-                                known_accounts.remember(login, a.get("password", ""),
-                                                        a.get("server", ""))
+                                known_accounts.remember(login, password, server)
                             except ValueError:
                                 pass
                             self.log(f"{YELLOW}terminal {inst} switched to "
                                      f"account {login} - session adopted, "
                                      f"whole software follows{RESET}")
                             log.warning(f"terminal {inst}: adopted account "
-                                        f"{login} (server {a.get('server')}) - "
+                                        f"{login} (server {server}) - "
                                         f"password unknown; run 'python session.py "
                                         f"--seed' if auto-relogin is needed")
                             st.login = login

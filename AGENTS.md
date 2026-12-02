@@ -26,6 +26,26 @@ Two coding agents are editing this working tree at the same time
   live feed nor a cached calendar.
 - Not touching `marketexe.py` or `ci_smoke.py`.
 
+## Account state integrity (2026-12-02)
+
+- `accounts.py` + `session.py`: both files are written by the web app,
+  the bridge and the account engine (different processes).  The
+  read-modify-write cycles now take a cross-process lock
+  (`config.file_lock`) and re-read the newest file: no lost accounts, no
+  stale slot reverting an in-flight switch.  `session.update_accounts()`
+  changes only the slot the caller owns; writes are fsynced.
+- `config.py`: added `file_lock()` and `server_for_access_point()` - the
+  latter resolves MT5's echoed host:port back to the real trade-server
+  name so an adopted account is not stored with an unreachable server.
+- `account_engine.py` + `bridge.py`: logins persist the account identity
+  before touching a terminal (a failed switch no longer looks like the
+  account was erased) and write only their own session slot.
+- `front.py`: saved-account login with no stored password opens the
+  prefilled form instead of failing; the saved list refreshes after a
+  successful login.
+- `test_account_state.py` added, run by CI next to `test_executor.py`.
+- Touched `front.py` JS only; the phone-shell markup is unchanged.
+
 ## Chart page + smoke test (2026-10-30)
 
 - `front.py`: the `/charts` bundle was dead in the browser - a

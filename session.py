@@ -43,7 +43,7 @@ def _looks_like_access_point(server: str) -> bool:
     server = str(server or "").strip()
     return bool(_ACCESS_POINT_RE.match(server)) or "/" in server
 
-def _sanitize_server(login: str, server: str) -> str:
+def _sanitize_server(login: str, server: str, warn: bool = True) -> str:
     """Never carry a host:port access point as an MT5 login server."""
     server = str(server or "").strip()
     if not server or not _looks_like_access_point(server):
@@ -55,12 +55,51 @@ def _sanitize_server(login: str, server: str) -> str:
     except Exception:
         fixed = ""
     if fixed and not _looks_like_access_point(fixed):
-        log.warning(f"session: server {server!r} for {login} is an access "
-                    f"point - using the known server name {fixed!r} instead")
+        if warn:
+            log.warning(f"session: server {server!r} for {login} is an "
+                        f"access point - using the known server name "
+                        f"{fixed!r} instead")
         return fixed
-    log.warning(f"session: dropping access-point server {server!r} for "
-                f"{login} - MT5 needs the server NAME")
+    try:
+        resolved = config.server_for_access_point(server)
+    except Exception:
+        resolved = ""
+    if resolved:
+        if warn:
+            log.warning(f"session: server {server!r} for {login} is an "
+                        f"access point - resolved it to the trade server "
+                        f"{resolved!r}")
+        return resolved
+    if warn:
+        log.warning(f"session: dropping access-point server {server!r} for "
+                    f"{login} - MT5 needs the server NAME")
     return ""
+
+def sanitize_server(login: str, server: str, *, warn: bool = True) -> str:
+    """Public wrapper: never return a host:port as an MT5 login server."""
+    return _sanitize_server(login, server, warn)
+
+def _clean_account(inst: int, acc: dict) -> dict[str, str] | None:
+    """Validate one session slot; None means "remove this slot"."""
+    login = str(acc.get("login", "")).strip()
+    if not _valid_login(login):
+        if acc.get("login"):
+            log.warning(f"session: refusing to store invalid login "
+                        f"{acc.get('login')!r} for terminal {inst}")
+        return None
+    return {"login": login,
+            "password": str(acc.get("password", "")),
+            "server": (_sanitize_server(login, acc.get("server", ""))
+                       or "MetaQuotes-Demo")}
+
+def _normalize_accounts(accounts: dict[int, dict[str, str]]) -> dict[int, dict[str, str]]:
+    clean: dict[int, dict[str, str]] = {}
+    for inst in (1, 2):
+        a = accounts.get(inst) or {}
+        slot = _clean_account(inst, a)
+        if slot is not None:
+            clean[inst] = slot
+    return clean
 
 def _machine_key() -> bytes:
     import platform
@@ -131,6 +170,8 @@ def _save(accounts: dict[int, dict[str, str]]) -> None:
     try:
         with os.fdopen(tmp_fd, "w") as fh:
             fh.write(_encode(accounts))
+            fh.flush()
+            os.fsync(fh.fileno())
         os.chmod(tmp_name, 0o600)
         os.replace(tmp_name, SESSION_FILE)
     finally:
@@ -177,12 +218,7 @@ def _file_accounts() -> dict[int, dict[str, str]]:
                     "Raw bytes kept in memory, on-disk file untouched" + extra)
     # repair any access-point server an older prober left behind, so the
     # terminal is never launched with an unusable server value
-    for inst, acc in accounts.items():
-        server = acc.get("server", "")
-        fixed = _sanitize_server(acc.get("login", ""), server)
-        if fixed != server:
-            acc["server"] = fixed
-    return accounts
+    return _normalize_accounts(accounts)
 
 def load() -> dict[int, dict[str, str]]:
     global _MEM, _CACHE_STAT
@@ -201,7 +237,13 @@ def load() -> dict[int, dict[str, str]]:
                 # An EXISTING-but-undecodable file is never overwritten
                 # here: a concurrent reader must not be able to revert an
                 # in-flight account switch back to stale acc.env content.
-                _seed_from_acc_env()
+                # Re-check under the cross-process lock so a login that
+                # landed between the exists() check and the seed is kept.
+                with config.file_lock(SESSION_FILE):
+                    if not SESSION_FILE.exists():
+                        seed = _accounts_from_acc_env()
+                        if seed:
+                            _save(_normalize_accounts(seed))
                 _MEM = _file_accounts()
                 try:
                     st = SESSION_FILE.stat()
@@ -228,35 +270,55 @@ def is_logged_in() -> bool:
     return bool(accs.get(1, {}).get("login")) and bool(accs.get(2, {}).get("login"))
 
 def set_accounts(accounts: dict[int, dict[str, str]], persist: bool = True) -> None:
+    """Replace the whole session (explicit seeding / tests)."""
     global _MEM, _CACHE_STAT
-    clean: dict[int, dict[str, str]] = {}
-    for inst in (1, 2):
-        a = accounts.get(inst) or {}
-        lg = str(a.get("login", "")).strip()
-        if not _valid_login(lg):
-            if a.get("login"):
-                log.warning(f"session: refusing to store invalid login "
-                            f"{a.get('login')!r} for terminal {inst}")
-            continue
-        clean[inst] = {"login": lg,
-                       "password": str(a.get("password", "")),
-                       "server": (_sanitize_server(lg, a.get("server", ""))
-                                  or "MetaQuotes-Demo")}
-    with _LOCK:
+    clean = _normalize_accounts(accounts)
+    with _LOCK, config.file_lock(SESSION_FILE):
         _MEM = clean
         _CACHE_STAT = None
         if persist:
             _save(clean)
 
+def update_accounts(changes: dict[int, dict[str, str] | None],
+                    persist: bool = True) -> dict[int, dict[str, str]]:
+    """Change only the given terminal slots, atomically across processes.
+
+    The bridge and the web app own different terminal slots but share one
+    session.json.  A load -> set_accounts() round trip let one process
+    write back a stale copy of the other slot, silently reverting an
+    in-flight switch.  This re-reads the newest file under a cross-process
+    lock and applies ONLY the slots the caller touched.  A value of None
+    removes the slot (logout / failed-login rollback).
+    """
+    global _MEM, _CACHE_STAT
+    with _LOCK, config.file_lock(SESSION_FILE):
+        current = _file_accounts()
+        for inst, acc in changes.items():
+            if inst not in (1, 2):
+                continue
+            if acc is None:
+                current.pop(inst, None)
+                continue
+            slot = _clean_account(inst, acc)
+            if slot is None:
+                current.pop(inst, None)
+            else:
+                current[inst] = slot
+        _MEM = current
+        _CACHE_STAT = None
+        if persist:
+            _save(current)
+        return {k: dict(v) for k, v in current.items()}
+
 def clear() -> None:
     global _MEM, _CACHE_STAT
-    with _LOCK:
+    with _LOCK, config.file_lock(SESSION_FILE):
         _MEM = {}
         _CACHE_STAT = None
-    try:
-        SESSION_FILE.unlink()
-    except OSError:
-        pass
+        try:
+            SESSION_FILE.unlink()
+        except OSError:
+            pass
 
 def login(inst: int, *, stdin=None, fresh: bool = False) -> dict[str, str]:
     with _LOCK:
@@ -319,12 +381,12 @@ def prompt_all(*, stdin=None, fresh: bool = False) -> dict[int, dict[str, str]]:
         print(f"  {len(accounts)} account(s) saved to {SESSION_FILE.name}")
     return accounts
 
-def _seed_from_acc_env() -> int:
+def _accounts_from_acc_env() -> dict[int, dict[str, str]]:
     import re
     try:
         text = config.ENV_FILE.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return 0
+        return {}
     accounts: dict[int, dict[str, str]] = {}
     cur = 0
     for line in text.splitlines():
@@ -341,6 +403,10 @@ def _seed_from_acc_env() -> int:
             m2 = re.match(rf"(?i)^{key}\s*=\s*(.+)$", line)
             if m2:
                 accounts.setdefault(cur, {})[key] = m2.group(1).strip()
+    return accounts
+
+def _seed_from_acc_env() -> int:
+    accounts = _accounts_from_acc_env()
     if accounts:
         set_accounts(accounts)
     return len(accounts)
