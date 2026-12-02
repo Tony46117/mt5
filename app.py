@@ -80,6 +80,39 @@ def add_security_headers(response):
     response.headers["X-Frame-Options"] = "DENY"
     return response
 
+@app.after_request
+def gzip_json(response):
+    """Compress JSON bodies the UI polls several times a second.
+
+    /api/charts is ~50 KB at 4 Hz and /api/panel ~35 KB at ~2 Hz; over a
+    phone tunnel that was the lag (the server side of either is ~20 ms).
+    Bodies under 2 KB are left alone - the gzip header costs more than the
+    saving - and anything already encoded (the factory map) is untouched.
+    """
+    if (response.headers.get("Content-Encoding")
+            or response.mimetype != "application/json"
+            or response.is_streamed
+            or response.direct_passthrough
+            or request.method == "HEAD"
+            or "gzip" not in str(request.headers.get("Accept-Encoding") or "").lower()):
+        return response
+    try:
+        raw = response.get_data()
+    except Exception:
+        return response
+    if len(raw) < 2048:
+        return response
+    try:
+        import gzip
+        body = gzip.compress(raw, 5)
+    except Exception:
+        return response
+    response.set_data(body)
+    response.headers["Content-Encoding"] = "gzip"
+    response.headers["Content-Length"] = str(len(body))
+    response.headers["Vary"] = "Accept-Encoding"
+    return response
+
 @app.route("/api/<path:_p>", methods=["OPTIONS"])
 def api_preflight(_p):
     origin = os.getenv("MT5_CORS_ORIGIN", "").strip()
@@ -1285,8 +1318,13 @@ def api_chart_symbols():
         symbols = ms_mod.available_symbols()
     except Exception as exc:
         return _fail(f"chart symbols unavailable: {exc}", code=503)
-    # Default chart symbol: XAUUSD when available, else first symbol
-    default = "XAUUSD" if "XAUUSD" in symbols else (symbols[0] if symbols else "")
+    # Default chart symbol: the gold the account actually quotes.  The
+    # unsuffixed name can exist as a dead symbol (bid/ask empty - HFM quotes
+    # XAUUSDc/.Z instead), which froze the chart on its last candles.
+    gold = next((s for s in ("XAUUSD", "XAUUSD.Z", "XAUUSDc", "XAUUSD247",
+                             "XAUUSD247T", "XAUUSD.F", "XAUUSDb", "XAUUSDr")
+                 if s in symbols), "")
+    default = gold or (symbols[0] if symbols else "")
     return _ok({"symbols": symbols, "default": default})
 
 @app.get("/api/charts")

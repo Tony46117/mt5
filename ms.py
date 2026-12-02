@@ -210,9 +210,16 @@ class CandleBuilder:
                 first_min = (min(int(b["t"]) for b in live) // 60) * 60
             except (TypeError, ValueError, KeyError):
                 return resample(live, tf, shift)[-n:]
+            # The context is stored as M1, so it has to be folded onto THIS
+            # timeframe's grid, and it must be capped to the time the view
+            # actually spans: taking MAX_BARS of minutes made a 15 s chart
+            # ~11 h wide (700 one-minute bars) instead of the ~3 h that 700
+            # 15 s bars cover, so every bar on screen was really a minute.
+            need = max(1, (n * tf) // 60)
             ctx = [b for b in self.m1
-                   if int(b.get("t", 0)) < first_min][-MAX_BARS:]
-            return (ctx + resample(live, tf, shift))[-n:]
+                   if int(b.get("t", 0)) < first_min][-need:]
+            return (resample(ctx, tf, shift)
+                    + resample(live, tf, shift))[-n:]
         full = _m1_with_live(self.m1, live)
         return resample(full, tf, shift)[-n:]
 
@@ -471,8 +478,13 @@ class ChartStore:
             # it is the same cache the 1m chart uses).
             minute = history_bars(symbol, "1m", HIST_BARS)
             if minute:
-                out = merge_history(resample(minute, tf, _grid_shift(tf)),
-                                    out, n)
+                # only the minutes this view can actually span: folding the
+                # whole 700-minute cache into 15 s buckets painted ~12 h of
+                # one-minute bars on a 15 s chart (all of them minute-aligned)
+                # instead of the ~3 h that 700 15 s bars cover
+                need = max(1, (n * tf) // 60)
+                out = merge_history(
+                    resample(minute[-need:], tf, _grid_shift(tf)), out, n)
         return out
 
     def start(self) -> None:

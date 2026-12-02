@@ -14,7 +14,7 @@ spends whatever that leaves over on smaller top-up positions in the SAME
 concurrent batch; if the broker takes less than planned, one more wave of
 smaller lots follows.  No open-until-refused probing.
 
-The closer is mandatory.  Every position on that account is closed 5 s
+The closer is mandatory.  Every position on that account is closed 21 s
 AFTER the release and the close is verified against the position book,
 retrying CLOSEALL for several seconds if anything still stands, so the
 entry and the exit both land inside their seconds.

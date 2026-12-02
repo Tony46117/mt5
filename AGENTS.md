@@ -13,6 +13,10 @@ Two coding agents are editing this working tree at the same time
 
 ## opencode
 
+- Phone trading shell in `front.py` (2026-11-03): the panel now gets an
+  account switch bar plus a fixed bottom SELL/BUY dock below 900 px, and
+  the page viewport/gestures are locked so accidental zoom or
+  pull-to-refresh cannot interrupt execution. Desktop markup is unchanged.
 - Fixing the Factory calendar fallback in `factory.py` plus the
   `_factory_news_worker` hunk in `app.py`.
 - The old offline fallback invented "High Impact Release" events for
@@ -37,8 +41,8 @@ Two coding agents are editing this working tree at the same time
   before touching a terminal (a failed switch no longer looks like the
   account was erased) and write only their own session slot.
 - `front.py`: saved-account login with no stored password opens the
-  prefilled form instead of failing; the saved list refreshes after a
-  successful login.
+  prefilled form instead of failing; the engine status poll no longer
+  stays at 600 ms forever after the first completed operation.
 - `test_account_state.py` added, run by CI next to `test_executor.py`.
 - Touched `front.py` JS only; Freebuff's uncommitted UI work is intact.
 

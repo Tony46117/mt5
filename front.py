@@ -72,7 +72,8 @@ a{color:var(--blue);text-decoration:none}
 .main{min-width:0}
 .topbar{display:flex;align-items:center;gap:18px;padding:0 22px;height:56px;
   background:var(--panel);backdrop-filter:blur(8px);
-  position:sticky;top:0;z-index:30}
+  position:sticky;top:0;z-index:30;cursor:grab}
+.topbar.dragging{cursor:grabbing;background:var(--panel3)}
 .page-title{font-size:15px;font-weight:700;letter-spacing:3px;color:#fff}
 .page-sub{font-size:10.5px;color:var(--dim);letter-spacing:1px;margin-top:1px}
 .spacer{flex:1}
@@ -274,12 +275,17 @@ a{color:var(--blue);text-decoration:none}
 .tbtn.off,.tbtn.off:hover{background:#222b39;
   color:var(--dim);box-shadow:none;cursor:not-allowed;filter:none}
 .tbtn.off:active{transform:none}
-.lotrow{display:flex;gap:2px;align-items:stretch;border-radius:0px;overflow:hidden}
-.lotrow button{width:38px;background:var(--panel3);border:0;
+.lotrow{display:flex;gap:2px;align-items:stretch;border-radius:0px;
+  overflow:hidden;min-width:0}
+.lotrow button{width:38px;flex:none;background:var(--panel3);border:0;
   color:#fff;font-size:16px;cursor:pointer}
 .lotrow button:hover{background:var(--blue3);color:var(--blue)}
-.lotrow input{flex:1;background:var(--panel);border:0;color:#fff;text-align:center;
-  padding:8px 0;font-size:15px;font-family:ui-monospace,Consolas,monospace;outline:none}
+/* min-width:0 matters: a number input's automatic minimum size is its
+   default ~226 px, so on a phone column (111 px) it refused to shrink and
+   spilled ~100 px past the screen edge. */
+.lotrow input{flex:1 1 0;min-width:0;width:100%;background:var(--panel);
+  border:0;color:#fff;text-align:center;padding:8px 0;font-size:15px;
+  font-family:ui-monospace,Consolas,monospace;outline:none}
 input[type=number]::-webkit-outer-spin-button,
 input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .lotrow input:focus{background:var(--panel3)}
@@ -289,7 +295,8 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
   font-family:ui-monospace,Consolas,monospace}
 .lchip:hover,.lchip.on{background:var(--blue3);color:var(--blue);
   box-shadow:var(--glow)}
-select,input[type=text],input[type=password]{background:var(--panel);
+select,input[type=text],input[type=password],input[type=number]{
+  background:var(--panel);
   border:0;color:#fff;padding:7px 9px;font-size:12px;
   outline:none;width:100%;border-radius:0px}
 select:focus,input[type=text]:focus,input[type=password]:focus{
@@ -726,6 +733,178 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   .chart-trade{width:300px}
   .chart-wrap{height:calc(100vh - 250px)}
 }
+
+/* ---------- phone shell: top-left hamburger + section drawer ----------
+   The sidebar is 216 px of a 390 px phone screen.  Below 900 px it is
+   replaced by a tap-to-open drawer (markup injected by COMMON_JS), so the
+   content gets the full width and the pages stop being squeezed. */
+.navbtn{display:none;flex-direction:column;align-items:center;justify-content:center;
+  gap:4px;width:40px;height:40px;flex:none;padding:0;border:0;cursor:pointer;
+  background:var(--panel3);border-radius:9px;touch-action:manipulation}
+.navbtn span{display:block;width:18px;height:2px;background:var(--blue);
+  box-shadow:0 0 6px rgba(77,166,255,.55)}
+.navbtn:active{transform:scale(.93)}
+.navscrim{position:fixed;inset:0;z-index:130;background:rgba(2,4,8,.66);
+  opacity:0;visibility:hidden;
+  transition:opacity .16s ease,visibility 0s linear .16s}
+.navdrawer{position:fixed;top:0;left:0;bottom:0;z-index:131;
+  width:min(78vw,300px);display:flex;flex-direction:column;
+  background:var(--panel);overflow-y:auto;overscroll-behavior:contain;
+  transform:translateX(-100%);transition:transform .18s ease;
+  box-shadow:0 0 40px rgba(0,0,0,.7)}
+body.nav-open .navscrim{opacity:1;visibility:visible;transition-delay:0s}
+body.nav-open .navdrawer{transform:none}
+body.nav-open{overflow:hidden}
+.navd-head{display:flex;align-items:center;gap:8px;padding:12px 14px;
+  background:var(--panel3);position:sticky;top:0;z-index:1}
+.navd-head b{font-size:10px;letter-spacing:2px;color:var(--dim)}
+.navd-x{margin-left:auto;background:none;border:0;color:var(--dim);
+  font-size:18px;line-height:1;padding:2px 6px;cursor:pointer}
+.navd-x:hover{color:#fff}
+.navdrawer .sb-item{margin:0;padding:12px 14px}
+.navd-sect{padding:12px 14px 5px;font-size:9px;letter-spacing:2px;
+  color:var(--dim2);text-transform:uppercase}
+.navd-sec{display:block;width:100%;text-align:left;background:none;border:0;
+  border-bottom:1px solid rgba(255,255,255,.045);color:var(--txt);
+  font:12.5px/1.3 inherit;padding:12px 14px;cursor:pointer;
+  -webkit-tap-highlight-color:transparent}
+.navd-sec .ic{color:var(--blue);margin-right:8px;font-size:9px}
+.navd-sec:active{background:var(--panel3);color:#fff}
+.navflash{outline:1px solid var(--blue);outline-offset:-1px}
+
+/* ---------- phone trading shell: account switch + execution dock --------
+   Desktop keeps the two side-by-side account cards unchanged.  On a phone
+   one account is shown at a time (the switch bar keeps both balances in
+   view) and SELL/BUY live in a fixed dock, so execution never depends on
+   how far the page happens to be scrolled. */
+.maccbar{display:none}
+.mtradebar{display:none}
+
+@media(max-width:900px){
+  html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+  body{overflow-x:hidden}
+  .layout{grid-template-columns:1fr}
+  .sidebar{display:none}
+  .navbtn{display:flex}
+  .topbar{height:52px;padding:0 10px;gap:8px}
+  .page-title{font-size:13px;letter-spacing:2px;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .page-sub{display:none}
+  .status-pill{padding:4px 9px;font-size:9.5px;letter-spacing:1.2px}
+  /* the healthy link deliberately clears the label (the glowing dot is the
+     status); a lone square on a phone reads as a bug, so name it there */
+  .status-pill #sysLbl:empty::after{content:"LIVE"}
+  #clock{font-size:11px;white-space:nowrap}
+  .wrap{padding:10px;max-width:100%}
+  .kpi-grid{grid-template-columns:1fr 1fr;gap:8px}
+  .kpi{padding:10px 12px}
+  .kpi .v{font-size:19px;margin-top:4px}
+  .sect{padding:8px 10px}
+  .body{padding:10px}
+  .closebar .btn.close-main{width:100%;padding:12px 0}
+  /* svh, not vh: mobile browser chrome hiding/shifting must not resize the
+     canvas under the user's finger (that was a visible jump on the phone) */
+  .globebox{height:min(58vh,470px);height:min(58svh,470px);min-height:300px}
+  .clockbox{height:150px}
+  .fnext{font-size:24px}
+  .tblwrap{-webkit-overflow-scrolling:touch}
+  .news-bg{padding:0}
+  .news-panel{width:100vw;max-height:100dvh;height:100dvh;border-radius:0}
+  .chart-wrap{height:calc(100vh - 240px);height:calc(100svh - 240px)}
+  /* finger-sized targets; dense chart/dial controls keep their own size */
+  .topbar button,.navdrawer a,.navdrawer button,.news-foot button,
+  .fctrl .btn,.btn.mini,.btn.order-mini{min-height:38px}
+}
+@media(max-width:420px){
+  .page-title{font-size:12px;letter-spacing:1.5px}
+  .kpi .v{font-size:17px}
+  #clock{font-size:10px}
+  .status-pill{padding:4px 7px;font-size:9px}
+  .globebox{min-height:260px}
+}
+/* A long section title ("OPEN POSITIONS · BOTH ACCOUNTS") plus its chips
+   used to run off the right edge and clip the counters on a phone.  Stack
+   the title, then let the chips wrap under it. */
+@media(max-width:560px){
+  .sect{flex-wrap:wrap;row-gap:6px}
+  .sect h4{flex:1 1 100%;letter-spacing:1.4px;line-height:1.35}
+  .sect .right{margin-left:0;flex-wrap:wrap}
+  /* three auto-fit columns squeezed Lot/Orders to 111 px; two columns give
+     the stepper inputs room without clipping */
+  .frow{grid-template-columns:1fr 1fr}
+  .lotrow button{width:34px}
+  .acc-head{padding:10px 12px}
+  .closebar .btn.close-main{font-size:13px}
+  .chart-bar{gap:6px;padding:8px}
+  .chart-sym input{width:100%}
+  .chart-trade{width:calc(100vw - 24px)}
+}
+@media(max-width:900px){
+  /* the panel opts into a locked viewport: no pinch, no double-tap zoom,
+     no pull-to-refresh, no rubber-band while the thumb is on SELL/BUY.
+     Other pages keep the normal browser gestures (charts pinch their
+     canvas themselves). */
+  html.no-zoom,body.no-zoom{overscroll-behavior:none;touch-action:pan-x pan-y}
+  body.no-zoom button,body.no-zoom .lchip,body.no-zoom .macc,
+  body.no-zoom .chip.filter,body.no-zoom .news-sizeopt{
+    touch-action:manipulation;-webkit-user-select:none;user-select:none;
+    -webkit-touch-callout:none;-webkit-tap-highlight-color:rgba(77,166,255,.14)}
+  /* iOS zooms a form field whose text is under 16 px even when the page
+     itself is locked - keep every input phone-sized. */
+  body.no-zoom input,body.no-zoom select,body.no-zoom textarea{
+    font-size:16px!important}
+  .maccbar{display:grid;grid-template-columns:1fr 1fr;gap:6px;
+    position:sticky;top:52px;z-index:29;padding:6px 10px;
+    background:linear-gradient(180deg,var(--bg) 72%,rgba(4,6,10,.9));
+    border-bottom:1px solid var(--line)}
+  .macc{display:flex;align-items:center;justify-content:center;gap:7px;
+    min-height:40px;padding:6px 8px;border:1px solid var(--line2);
+    border-radius:8px;background:var(--panel2);color:var(--dim);
+    font:700 10.5px/1.2 "Inter","Segoe UI",system-ui,-apple-system,Arial,sans-serif;
+    letter-spacing:1.5px;cursor:pointer}
+  .macc b{font:600 11px/1.2 ui-monospace,Consolas,monospace;
+    letter-spacing:0;color:var(--txt);white-space:nowrap}
+  .macc.on{background:var(--blue3);border-color:var(--blue2);color:#fff;
+    box-shadow:var(--glow)}
+  .macc.on b{color:var(--blue)}
+  .macc:active{transform:scale(.98)}
+  /* the long broker/server names forced the account header into four
+     wrapped rows; keep the login + actions on one compact line instead */
+  .acc-head{gap:6px 8px;padding:9px 12px}
+  .acc-head .name{font-size:12px;letter-spacing:1.4px}
+  .acc-head [id^="server"],.acc-head [id^="broker"],
+  .acc-head [id^="cur"]{display:none}
+  /* one account card at a time; the switch bar keeps the other balance
+     one tap away, and the open-positions table still shows both books. */
+  body.macc1 #acc2,body.macc2 #acc1{display:none!important}
+  /* room for the fixed execution dock */
+  .wrap{padding-bottom:calc(92px + env(safe-area-inset-bottom,0px))}
+  .mtradebar{display:grid;position:fixed;left:0;right:0;bottom:0;z-index:45;
+    grid-template-columns:minmax(72px,.8fr) minmax(0,1.2fr) minmax(0,1.2fr);
+    gap:8px;align-items:stretch;
+    padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px));
+    background:rgba(7,11,18,.97);border-top:1px solid var(--line2);
+    box-shadow:0 -14px 34px rgba(0,0,0,.5)}
+  .mtb-info{display:flex;flex-direction:column;justify-content:center;gap:3px;
+    min-width:0;padding:0 2px}
+  .mtb-info b{font:600 12px/1.2 ui-monospace,Consolas,monospace;color:#fff;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mtb-info span{font:10px/1.2 ui-monospace,Consolas,monospace;color:var(--dim);
+    white-space:nowrap}
+  .mtb-btn{min-height:54px;padding:5px 4px;border:0;border-radius:9px;
+    color:#fff;font:800 13px/1.1 "Inter","Segoe UI",system-ui,-apple-system,Arial,sans-serif;
+    letter-spacing:1.7px;cursor:pointer;
+    box-shadow:0 2px 12px rgba(0,0,0,.4)}
+  .mtb-btn span{display:block;margin-top:4px;
+    font:600 12px/1 ui-monospace,Consolas,monospace;letter-spacing:.3px;
+    opacity:.95}
+  .mtb-sell{background:linear-gradient(160deg,var(--red2),var(--red3))}
+  .mtb-buy{background:linear-gradient(160deg,var(--blue2),var(--blue3))}
+  .mtb-btn:active{transform:scale(.97)}
+  .mtb-btn.off,.mtb-btn.off:active{background:#222b39;color:var(--dim);
+    box-shadow:none;transform:none;cursor:not-allowed}
+  .mtb-btn.off span{color:var(--dim)}
+}
 """
 
 COMMON_JS = """
@@ -755,6 +934,86 @@ function toast(msg,ok){const t=$id('toast');t.textContent=msg;
 function clockTick(){$id('clock').textContent=new Date().toLocaleTimeString('en-GB')}
 setInterval(clockTick,1000);clockTick();
 function dot(live,warn){return live?'dot':(warn?'dot warn':'dot off')}
+/* ---------- title bar: drag-to-move a window ----------
+   The panel (and dashboard) are plain <div> pages with no native window
+   chrome.  A touchpad drag on the header therefore lands as a normal mouse
+   move/click and never fires the up/down that a browser normally uses to
+   release a drag.  Attach a single pointer-gesture to the header and hold
+   the pointer with setPointerCapture, exactly like the dials and chart in
+   this file already do, so the drag starts on the first touch down, moves
+   with the finger, and lets go cleanly on release.  Only the header itself
+   starts a drag; everything else (content clicks, buttons, selection) keeps
+   working. */
+(function(){
+  var header=document.querySelector('.topbar');
+  if(!header)return;
+  var dragging=false,
+      capture=false,
+      startX=0,startY=0,prevX=0,prevY=0,posBefore={top:0,left:0};
+  function dragStart(e){
+    dragging=true;
+    capture=true;
+    try{header.setPointerCapture(e.pointerId)}catch(err){}
+    var r=header.getBoundingClientRect();
+    startX=e.clientX;startY=e.clientY;
+    prevX=e.clientX;prevY=e.clientY;
+    posBefore.top=r.top;posBefore.left=r.left;
+    header.classList.add('dragging');
+    e.preventDefault();
+  }
+  function dragMove(e){
+    if(!dragging)return;
+    var dx=e.clientX-prevX,dy=e.clientY-prevY;
+    if(dx===0&&dy===0)return;
+    prevX=e.clientX;prevY=e.clientY;
+    var n=header.parentElement;
+    if(!n)return;
+    var st=n.scrollTop,nl=n.scrollLeft;
+    n.scrollTop=st+dy;
+    n.scrollLeft=nl+dx;
+    header.style.top=posBefore.top+dy+'px';
+    header.style.left=posBefore.left+dx+'px';
+    e.preventDefault();
+  }
+  function dragEnd(e){
+    if(!dragging)return;
+    dragging=false;capture=false;
+    header.classList.remove('dragging');
+    try{header.releasePointerCapture(e.pointerId)}catch(err){}
+  }
+  header.addEventListener('pointerdown',dragStart);
+  header.addEventListener('pointermove',dragMove);
+  header.addEventListener('pointerup',dragEnd);
+  header.addEventListener('pointercancel',dragEnd);
+})();
+/* ---------- phone shell: disable taps + thumb zones on the locked panel ----------
+   The trading panel opts into a locked viewport (no pinch zoom, no
+   pull-to-refresh, no rubber-band) and suppresses sticky text selection so
+   the big SELL/BUY buttons can't accidentally turn mid-drag into a selection.
+   This runs ONLY on the panel and dashboard (body.no-zoom), never on the
+   other pages, so every button and gesture elsewhere stays exactly as a
+   normal browser would handle it. */
+(function(){
+  if(!document.body||!document.body.classList.contains('no-zoom'))return;
+  var suppress=document.querySelectorAll(
+    'button, .lchip, .macc, .chip.filter, .news-sizeopt, '+
+    '.chart-tfs button, .news-controls select, .news-controls input');
+  for(var i=0;i<suppress.length;i++){
+    suppress[i].style.touchAction='manipulation';
+    suppress[i].style.webkitUserSelect='none';
+    suppress[i].style.userSelect='none';
+    suppress[i].style.webkitTouchCallout='none';
+    suppress[i].style.webkitTapHighlightColor='rgba(77,166,255,.14)';
+  }
+})();
+(function(){
+  // also make form controls touch-friendly on the panel
+  var inputs=document.querySelectorAll(
+    'input, select, textarea');
+  for(var i=0;i<inputs.length;i++){
+    inputs[i].style.fontSize='inherit';
+  }
+})();
 /* sticky link status: a single failed poll (or a 429 burst) must not flip
    the pill OFFLINE - only N consecutive failures count as a real outage.
    The old code flipped the pill on EVERY render error, so the UI flapped
@@ -1062,11 +1321,122 @@ function fillSpSymbols(){
    sel.innerHTML=keys.map(k=>'<option'+(k==cur?' selected':'')+'>'+k+'</option>').join('');
    if(cur&&keys.includes(cur))sel.value=cur;
    else if(cur)sel.innerHTML='<option>'+esc(cur)+'</option>'+sel.innerHTML}).catch(()=>{})}
+/* ---------- locked phone viewport ---------------------------------------
+   Brave/Chrome honour the viewport clamp; iOS Safari ignores
+   user-scalable=no for accessibility, so pages that opt in with
+   body.no-zoom (the trading panel) also swallow Safari's gesture events
+   and any two-finger touchmove.  The chart page deliberately keeps its
+   own pinch gesture, so this is not global. */
+(function(){
+ var meta=document.querySelector('meta[name="viewport"]');
+ if(meta)meta.setAttribute('content',
+  'width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, '+
+  'user-scalable=no, viewport-fit=cover');
+ if(!document.body||!document.body.classList.contains('no-zoom'))return;
+ function phone(){return window.matchMedia('(max-width:900px)').matches}
+ function block(e){
+  if(phone()&&e.cancelable)e.preventDefault()}
+ for(const t of ['gesturestart','gesturechange','gestureend'])
+  document.addEventListener(t,block,{passive:false});
+ document.addEventListener('touchmove',function(e){
+  if(phone()&&e.touches&&e.touches.length>1)block(e)},{passive:false});
+ document.addEventListener('dblclick',block,{passive:false});
+})();
+/* ---------- phone shell: the top-left hamburger + section drawer --------
+   Built here, in the shared JS, so all six pages get it without six copies
+   of the markup.  The drawer's page list is cloned from that page's own
+   sidebar (so the active item and the links can never drift out of sync)
+   and "On this page" is read off the rendered section headings. */
+(function(){
+ function navSectionLabel(el){
+  if(el.id==='kpiGrid')return 'Metrics';
+  if(el.id==='acc1')return 'Account 1';
+  if(el.id==='acc2')return 'Account 2';
+  if(el.id==='chPanel')return 'Chart';
+  const h=el.querySelector('h4');
+  if(!h)return '';
+  const title=h.textContent.trim();
+  /* Both account cards carry the same sub-headings (Open positions,
+     Scheduled trades, ...), so list them as "Account 1 · Open positions"
+     instead of four rows that all read the same. */
+  const acc=el.closest('#acc1,#acc2');
+  if(acc)return (acc.id==='acc1'?'Account 1':'Account 2')+' \u00b7 '+title;
+  return title}
+ function navTargets(){
+  const out=[];
+  document.querySelectorAll('#kpiGrid,#acc1,#acc2,.sect,#chPanel')
+   .forEach(function(el){
+    if(out.some(function(t){return t.el===el}))return;
+    const label=navSectionLabel(el);
+    if(label)out.push({el:el,label:label})});
+  return out}
+ function navClose(){document.body.classList.remove('nav-open')}
+  function navGo(el){
+   navClose();
+   /* a drawer entry inside the account card that is currently hidden on
+      a phone must switch to that account before it measures the target */
+   const acc=el.closest?el.closest('#acc1,#acc2'):null;
+   if(acc&&window.innerWidth<=900&&typeof setMobileAcc==='function')
+    setMobileAcc(acc.id==='acc2'?2:1,true);
+   const bar=document.querySelector('.topbar');
+   const mbar=document.querySelector('.maccbar');
+   const mh=(mbar&&getComputedStyle(mbar).display!=='none')?mbar.offsetHeight:0;
+   const off=(bar?bar.offsetHeight:52)+mh+6;
+   const y=el.getBoundingClientRect().top+window.scrollY-off;
+   window.scrollTo(0,Math.max(0,y));
+   el.classList.add('navflash');
+   setTimeout(function(){el.classList.remove('navflash')},900)}
+ function navBuild(){
+  const d=$id('navDrawer');if(!d)return;
+  const pages=document.querySelectorAll('.sidebar .sb-item');
+  let h='<div class="navd-head"><b>SECTIONS</b>'+
+   '<button class="navd-x" id="navClose" aria-label="close">\u2715</button></div>';
+  if(pages.length){
+   h+='<div class="navd-sect">Pages</div>';
+   for(const a of pages)
+    h+='<a class="sb-item'+(a.classList.contains('on')?' on':'')+'" href="'+
+     esc(a.getAttribute('href'))+'">'+a.innerHTML+'</a>'}
+  const t=navTargets();
+  if(t.length){
+   h+='<div class="navd-sect">On this page</div>';
+   t.forEach(function(x,i){
+    h+='<button class="navd-sec" data-nav="'+i+'"><span class="ic">\u25c6</span>'+
+     esc(x.label)+'</button>'})}
+  d.innerHTML=h;
+  d.querySelectorAll('[data-nav]').forEach(function(b){
+   b.onclick=function(){const x=t[+b.getAttribute('data-nav')];if(x)navGo(x.el)}});
+  const x=$id('navClose');if(x)x.onclick=navClose}
+ function navOpen(){navBuild();document.body.classList.add('nav-open')}
+ function navInit(){
+  const bar=document.querySelector('.topbar');
+  if(bar&&!$id('navBtn')){
+   const b=document.createElement('button');
+   b.id='navBtn';b.type='button';b.className='navbtn';
+   b.setAttribute('aria-label','open sections');
+   b.innerHTML='<span></span><span></span><span></span>';
+   b.onclick=navOpen;
+   bar.insertBefore(b,bar.firstChild)}
+  if(!$id('navScrim')){
+   const s=document.createElement('div');
+   s.id='navScrim';s.className='navscrim';s.onclick=navClose;
+   document.body.appendChild(s)}
+  if(!$id('navDrawer')){
+   const d=document.createElement('nav');
+   d.id='navDrawer';d.className='navdrawer';
+   document.body.appendChild(d)}
+  document.addEventListener('keydown',function(e){
+   if(e.key==='Escape')navClose()});
+  window.addEventListener('resize',function(){
+   if(window.innerWidth>900)navClose()})}
+ if(document.readyState==='loading')
+  document.addEventListener('DOMContentLoaded',navInit);
+ else navInit()
+})()
 """
 
 DASHBOARD_TMPL = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>MT5 TERMINAL - DASHBOARD</title>
 <style>{{ css|safe }}</style></head>
 <body>
@@ -1231,10 +1601,10 @@ def render_dashboard() -> str:
 
 PANEL_TMPL = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>MT5 TERMINAL - PANEL</title>
 <style>{{ css|safe }}</style></head>
-<body>
+<body class="no-zoom macc1">
 <div class="layout">
   <aside class="sidebar">
     <div class="sb-brand"><div class="logo"></div>MT5<b>//</b>TERM</div>
@@ -1259,6 +1629,14 @@ PANEL_TMPL = """<!doctype html>
         <span id="sysLbl"></span></div>
       <div id="clock" class="mono"></div>
     </header>
+    <div class="maccbar" id="maccBar" role="tablist" aria-label="account">
+      <button class="macc on" id="maccTab1" type="button" role="tab"
+        aria-selected="true" onclick="setMobileAcc(1)">ACCOUNT 1
+        <b id="maccBal1">-</b></button>
+      <button class="macc" id="maccTab2" type="button" role="tab"
+        aria-selected="false" onclick="setMobileAcc(2)">ACCOUNT 2
+        <b id="maccBal2">-</b></button>
+    </div>
     <div class="wrap">
       <div class="closebar"><button class="btn close-main" id="closeAllTopBtn"
         onclick="closeAllBoth(this)"
@@ -1278,6 +1656,13 @@ PANEL_TMPL = """<!doctype html>
     </div>
   </main>
 </div>
+<div class="mtradebar" id="mTradeBar" aria-label="quick execution">
+  <div class="mtb-info"><b id="mtbSym">-</b><span id="mtbLot">-</span></div>
+  <button class="mtb-btn mtb-sell off" id="mtbSellBtn" type="button" disabled
+    onclick="mobileTrade('SELL')">SELL<span id="mtbSellPx">-</span></button>
+  <button class="mtb-btn mtb-buy off" id="mtbBuyBtn" type="button" disabled
+    onclick="mobileTrade('BUY')">BUY<span id="mtbBuyPx">-</span></button>
+</div>
 <div class="modal-bg" id="modalBg">
   <div class="modal" id="modalBody"></div>
 </div>
@@ -1289,7 +1674,7 @@ PANEL_TMPL = """<!doctype html>
       <div style="flex:1"></div>
       <button class="news-closer on" id="newsCloserBtn" aria-pressed="true"
         onclick="newsToggleCloser()"
-        title="always ON for news trades - every position on the account is closed and verified flat 5 s AFTER the release">
+        title="always ON for news trades - every position on the account is closed and verified flat 21 s AFTER the release">
         <span class="knob"></span><span>CLOSER <b id="newsCloserLbl">ON</b></span></button>
       <button class="news-x" onclick="closeNews()" title="decline / close">✕</button>
     </div>
@@ -1325,9 +1710,50 @@ PANEL_TMPL = """<!doctype html>
 
 PANEL_JS = COMMON_JS + """
 let P=null,SCH=null,BUILT=false,MODAL_ACC=null,INFLIGHT={},ENG=null,ENGOPS=null;
+let MACC=1;
 function num(v){return (v===null||v===undefined||isNaN(+v))?0:+v}
-function setBusy(n,busy){for(const b of document.querySelectorAll('#acc'+n+' .tbtn'))
- b.disabled=busy||b.classList.contains('off')}
+function setBusy(n,busy){
+ for(const b of document.querySelectorAll('#acc'+n+' .tbtn'))
+  b.disabled=busy||b.classList.contains('off');
+ if(+n===MACC){
+  if(busy)for(const id of ['mtbSellBtn','mtbBuyBtn']){
+   const b=$id(id);if(b){b.disabled=true;b.classList.add('off')}}
+  else mobileSync(n)}}
+/* ---------- phone account switch + execution dock ----------
+   The DOM for both account cards is built and refreshed exactly as on the
+   desktop; CSS simply hides the inactive card below 900 px.  The dock
+   mirrors the selected card's symbol, lot and live bid/ask, and routes
+   taps through the same doTrade() path (including its in-flight guard). */
+function mobileSync(n,canTrade){
+ if(+n!==MACC)return;
+ const symEl=$id('sym'+n),lotEl=$id('lot'+n);
+ const sym=symEl?String(symEl.value||''):'';
+ const lot=lotEl?parseFloat(lotEl.value):0;
+ const ms=$id('mtbSym');if(ms)ms.textContent=sym||'-';
+ const ml=$id('mtbLot');
+ if(ml)ml.textContent=(lot>0?lot.toFixed(2):'-')+' LOT';
+ const spx=$id('sellpx'+n),apx=$id('buypx'+n);
+ const fx=$id('mtbSellPx'),fa=$id('mtbBuyPx');
+ if(fx)fx.textContent=spx?spx.textContent:'-';
+ if(fa)fa.textContent=apx?apx.textContent:'-';
+ if(canTrade===undefined){
+  const buy=$id('buybtn'+n);
+  canTrade=!!buy&&!buy.classList.contains('off')}
+ for(const id of ['mtbSellBtn','mtbBuyBtn']){
+  const b=$id(id);if(b){b.classList.toggle('off',!canTrade);b.disabled=!canTrade}}}
+function setMobileAcc(n,keepScroll){
+ MACC=(+n===2)?2:1;
+ document.body.classList.toggle('macc1',MACC===1);
+ document.body.classList.toggle('macc2',MACC===2);
+ for(const i of [1,2]){
+  const b=$id('maccTab'+i);
+  if(b){b.classList.toggle('on',i===MACC);
+   b.setAttribute('aria-selected',i===MACC?'true':'false')}}
+ if(!keepScroll)window.scrollTo(0,0);
+ mobileSync(MACC)}
+function mobileTrade(side){doTrade(MACC,side)}
+/* the on-screen keyboard must not squeeze the dock over the lot/symbol
+   fields being edited */
 function hhmmss(h,m,s){return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')}
 /* Schedules are stored and fired in UTC.  The panel used to render bare
    H:M:S with no zone, so an operator in UTC+3 who scheduled 14:30 saw the
@@ -1377,7 +1803,8 @@ function buildPanel(n){
     '<div class="chiprow" id="goldchips'+n+'"></div></div>'+
    '<div class="fgroup"><label>Lot</label>'+
     '<div class="lotrow"><button type="button" onclick="stepLot('+n+',-0.01)">-</button>'+
-    '<input id="lot'+n+'" type="number" step="0.01" min="0.01" value="0.01">'+
+    '<input id="lot'+n+'" type="number" step="0.01" min="0.01" value="0.01" '+
+    'oninput="markChip('+n+');mobileSync('+n+')">'+
     '<button type="button" onclick="stepLot('+n+',0.01)">+</button></div></div>'+
    '<div class="fgroup"><label>Orders</label>'+
     '<div class="lotrow"><button type="button" onclick="stepOrd('+n+',-1)">-</button>'+
@@ -1466,22 +1893,41 @@ function buildGoldChips(){
   });
  }
 }
-function fillSymbols(){const spots=(((P||{}).accounts||{})['1']||{}).spreads||{};
- const keys=Object.keys(spots);
+function fillSymbols(){
+ /* QUOTED symbols first.  The probe catalogue (spreads) also lists symbols
+    the broker has DISABLED - HFM quotes the unsuffixed names in its list but
+    only trades XAUUSDc / XAUUSD247c - and defaulting the picker to one of
+    those left SELL/BUY grey forever because it never has a tick.  The
+    catalogue is only used while nothing is quoting. */
+ const acc1=(((P||{}).accounts||{})['1']||{});
+ const quoted=Object.keys((P||{}).spots||{});
+ const keys=quoted.length?quoted:Object.keys(acc1.spreads||{});
+ const gold=keys.filter(function(k){
+   return String(k).toUpperCase().indexOf('XAU')===0})
+  .sort(function(x,y){return String(x).length-String(y).length})[0]||'';
+ /* Rebuild only when the symbol list itself changed.  This ran on every
+    600 ms poll and re-created ~90 <option>s in each picker, which threw
+    away the open dropdown under the operator's finger. */
+ const sig=keys.join(',');
  for(const n of ['1','2']){const sel=$id('sym'+n),sp=$id('sp'+n);
+  if(sel&&sp&&sel._symSig===sig&&sp._symSig===sig)continue;
   for(const el of [sel,sp]){if(!el)continue;const cur=el.value;
    el.innerHTML=(cur&&!keys.includes(cur)?'<option>'+esc(cur)+'</option>':'')+
     keys.map(k=>'<option'+(k==cur?' selected':'')+'>'+k+'</option>').join('');
-   /* Default to XAUUSD when no selection exists and it's available */
-   if(!cur && keys.includes('XAUUSD'))el.value='XAUUSD';
-   else if(cur)el.value=cur}
+   /* A pick that is not in the quoted universe can never execute here, so
+      heal it to the live gold (XAUUSDc/.Z/247), then to the first symbol. */
+   if(!cur || !keys.includes(cur))el.value=gold||keys[0]||'';
+   else el.value=cur;
+   el._symSig=sig}
   /* keep an active manual-execution search applied across feed refreshes */
   const q=($id('symsearch'+n)||{}).value;
   if(q)filterSelect('sym'+n,q)}}
 function stepLot(n,d){const el=$id('lot'+n);
- let v=Math.max(0.01,(parseFloat(el.value)||0.01)+d);el.value=v.toFixed(2);markChip(n)}
-function setSym(n,sym){$id('sym'+n).value=sym;$id('symsearch'+n).value=sym;fillSymbols()}
-function setLot(n,v){$id('lot'+n).value=v.toFixed(2);markChip(n)}
+ let v=Math.max(0.01,(parseFloat(el.value)||0.01)+d);el.value=v.toFixed(2);
+ markChip(n);mobileSync(n)}
+function setSym(n,sym){$id('sym'+n).value=sym;$id('symsearch'+n).value=sym;
+ fillSymbols();mobileSync(n)}
+function setLot(n,v){$id('lot'+n).value=v.toFixed(2);markChip(n);mobileSync(n)}
 function markChip(n){const v=(parseFloat($id('lot'+n).value)||0).toFixed(2);
  for(const c of document.querySelectorAll('#lchips'+n+' .lchip'))
   c.className='lchip'+(c.textContent==v?' on':'')}
@@ -1977,8 +2423,14 @@ function posTable(n){const a=(P.accounts||{})[n]||{};const ps=a.positions||[];
  $id('np'+n).textContent=ps.length;
  let pl=0;for(const p of ps)pl+=(+p.pl||0);
  const e=$id('pospl'+n);e.textContent=signed(pl);e.className=cls(pl);
- if(!ps.length){$id('pos'+n).innerHTML='<div class="empty">no open positions</div>';return}
- $id('pos'+n).innerHTML='<table><tr><th>ticket</th><th>symbol</th><th>side</th>'+
+ /* Rebuild the rows only when they changed: this ran on every 600 ms
+    poll for both accounts, throwing away DOM the operator was aiming at. */
+ const sig=JSON.stringify(ps);
+ const box=$id('pos'+n);
+ if(box._posSig===sig)return;
+ box._posSig=sig;
+ if(!ps.length){box.innerHTML='<div class="empty">no open positions</div>';return}
+ box.innerHTML='<table><tr><th>ticket</th><th>symbol</th><th>side</th>'+
   '<th class="num">vol</th><th class="num">open</th><th class="num">now</th>'+
   '<th class="num">SL</th>'+
   '<th class="num">P/L</th><th class="num">swap</th><th>opened</th><th></th></tr>'+
@@ -2006,6 +2458,9 @@ function allPosTable(){
  if(cnt)cnt.textContent=String(rows.length);
  let sum=0;for(const r of rows)sum+=(+r[1].pl||0);
  if(pl){pl.textContent=rows.length?signed(sum):'-';pl.className=cls(sum)}
+ const sig=JSON.stringify(rows);
+ if(box._posSig===sig)return;
+ box._posSig=sig;
  if(!rows.length){box.innerHTML='<div class="empty">no open positions</div>';return}
  box.innerHTML='<table><tr><th>acc</th><th>ticket</th><th>symbol</th>'+
   '<th>side</th><th class="num">vol</th><th class="num">open</th>'+
@@ -2051,16 +2506,24 @@ function updAcc(n){const a=(P.accounts||{})[n]||{};
   const sym=$id('sym'+n).value;
   if(sym&&sp[sym]!=null){$id('tspr'+n).textContent=fmt(sp[sym],0)+' pts'}
   /* MT5-style execution buttons: SELL carries the live BID, BUY the live
-     ASK (spots rows are [bid,ask,ts]); greyed + disabled while this
-     account's feed is not live so nobody fires into a dead terminal. */
+     ASK (spots rows are [bid,ask,ts]).  They follow the ACCOUNT's health,
+     never the selected symbol's tick: a merely quiet pair (or a stale pick
+     left in the dropdown by a previous feed) used to grey SELL/BUY forever
+     while the terminal was live, logged in and perfectly tradable.  The
+     executor resolves the symbol itself and the broker has the last word.
+     Only a dead/!logged-out/syncing feed or a server-disabled book parks
+     them, which is the "stack is not running" case. */
   const row=spotRow(sym);
-  const canTrade=!!(a.live&&!loggedOut&&!syncing&&row&&row[0]);
+  const canTrade=!!(a.live&&!loggedOut&&!syncing
+                    &&String(a.trade_disabled||'')!=='1');
   for(const bid of ['sellbtn'+n,'buybtn'+n]){
    const b=$id(bid);if(b){b.classList.toggle('off',!canTrade);b.disabled=!canTrade}}
-  const spx=$id('sellpx'+n),apx=$id('buypx'+n);
-  if(spx)spx.textContent=canTrade?String(row[0]):'-';
-  if(apx)apx.textContent=canTrade?(row[1]||'-'):'-';
-  posTable(n);pendTable(n);stexLive(n)}
+   const spx=$id('sellpx'+n),apx=$id('buypx'+n);
+   if(spx)spx.textContent=(row&&row[0])?String(row[0]):'-';
+   if(apx)apx.textContent=(row&&row[1])?String(row[1]):'-';
+   const mbal=$id('maccBal'+n);if(mbal)mbal.textContent=fmt(a.balance);
+   mobileSync(n,canTrade);
+   posTable(n);pendTable(n);stexLive(n)}
 function renderSchedCount(n){const rows=(SCH||[]).filter(s=>String(s.account)===String(n));
  const cnt=$id('schcnt'+n);
  if(cnt)cnt.textContent=String(rows.filter(s=>s.active).length)}
@@ -2589,10 +3052,23 @@ function engRender(){
  const chip=$id('engBusy');
  chip.textContent=busy?'SYNCING':'IDLE';
  chip.style.color=busy?'var(--yellow,#eab308)':'';}
+let ENG_SIG='',ENG_TIMER=null;
 async function engPoll(){
  try{const j=await api('/api/engine/status');
-  ENG=j;ENGOPS=j.ops||[];engRender()}
- catch(e){/* supervisor may be down - keep the last frame */}}
+  /* Rebuilding this block on every 2 s poll re-created the whole terminal
+     list and every button while the operator was mid-click.  Repaint only
+     when the status actually moved, and while a login/restart is running
+     poll faster so the switch reports progress instead of sitting still. */
+  const sig=JSON.stringify({slots:j.slots,ops:j.ops});
+  if(sig!==ENG_SIG){ENG_SIG=sig;ENG=j;ENGOPS=j.ops||[];engRender()}}
+ catch(e){/* supervisor may be down - keep the last frame */}
+ finally{
+  clearTimeout(ENG_TIMER);
+  /* `ops` keeps the last 15 operations (including finished ones), so using
+     it here made the panel poll at 600 ms forever after the first login.
+     Only an operation actually in flight deserves the fast cadence. */
+  const busy=((ENG&&ENG.slots)||[]).some(s=>s.running);
+  ENG_TIMER=setTimeout(engPoll,busy?600:2000)}}
 function engRefresh(){engPoll();toast('engine status refreshed',true)}
 async function engAct(path,body){
  try{const j=await post(path,body);
@@ -2753,7 +3229,7 @@ async function engSaveSubmit(){
   $id('engSaveLabelIn').value='';
   toast(j.detail||'saved',true);engPollSaved();engFillKnown()}
  catch(e){fb.textContent=e.message;fb.className='feedback err'}}
-engPoll();setInterval(engPoll,2000);
+engPoll();
 engPollSaved();setInterval(engPollSaved,10000);
 """
 
@@ -2767,7 +3243,7 @@ def render_accounts() -> str:
 
 ACCOUNTS_TMPL = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>MT5 TERMINAL - ACCOUNTS</title>
 <style>{{ css|safe }}</style></head>
 <body>
@@ -2876,7 +3352,7 @@ ACCOUNTS_TMPL = """<!doctype html>
 
 SCHEDULED_TMPL = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>MT5 TERMINAL - SCHEDULED TRADES</title>
 <style>{{ css|safe }}</style></head>
 <body>
@@ -3180,7 +3656,7 @@ def render_scheduled() -> str:
 # ---------------------------------------------------------------------------
 FACTORY_TMPL = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>MT5 TERMINAL - FACTORY</title>
 <style>{{ css|safe }}</style></head>
 <body>
@@ -3216,7 +3692,7 @@ FACTORY_TMPL = """<!doctype html>
           <div class="clockbox"><canvas id="clockCv"></canvas></div>
           <div class="sect"><h4>News Globe</h4>
             <div class="right"><span class="fsrc" id="mapSrc">loading map\u2026</span></div></div>
-          <div class="globebox" id="globeBox">
+          <div class="globebox" id="globeBox" style="touch-action:none">
             <canvas id="globeCv"></canvas>
             <div class="fhover" id="hoverBanner">\u2014 hover globe \u2014</div>
             <div class="fcoord" id="hoverCoord"></div>
@@ -3251,7 +3727,7 @@ FACTORY_TMPL = """<!doctype html>
               <button class="btn" onclick="zoomBy(0.8)">Z-</button>
               <button class="btn" onclick="zoomReset()">1:1</button>
             </div>
-            <div class="fsrc" style="margin-top:8px">drag = spin \u00b7 wheel = zoom \u00b7 double-click = 1:1</div>
+            <div class="fsrc" style="margin-top:8px">drag = spin \u00b7 pinch / wheel = zoom \u00b7 double-tap = 1:1</div>
           </div>
           <div class="sect"><h4>Hover</h4></div>
           <div class="body fhoverpanel" id="hoverPanel">\u2014 hover globe \u2014</div>
@@ -3788,11 +4264,29 @@ function clearHover(){
 function initGlobe(){
  const cv=$id('globeCv'),box=$id('globeBox');
  if(!cv)return;
+ /* Live pointers: one finger spins the globe exactly like the mouse,
+    two fingers pinch-zoom it.  A phone has no wheel, so before this the
+    only way to zoom was the Z+/Z- buttons in the Controls panel. */
+ const pts=new Map();
+ let pinch=0,lastTap=0;
+ function spread(){
+  const a=Array.from(pts.values());
+  return Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y)}
  cv.addEventListener('pointerdown',function(e){
-  FC.dragging=true;FC.dragX=e.clientX;FC.dragY=e.clientY;
-  FC.lastDrag=performance.now();box.classList.add('dragging');
+  pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  FC.lastDrag=performance.now();
+  if(pts.size===1){
+   FC.dragging=true;FC.dragX=e.clientX;FC.dragY=e.clientY;
+   box.classList.add('dragging')}
+  else{FC.dragging=false;pinch=spread()}
   try{cv.setPointerCapture(e.pointerId)}catch(err){}});
  cv.addEventListener('pointermove',function(e){
+  if(pts.has(e.pointerId))pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pts.size>=2){
+   const d=spread();
+   if(pinch>0&&d>0)zoomBy(d/pinch);
+   pinch=d;FC.dragging=false;FC.lastDrag=performance.now();
+   clearHover();return}
   if(FC.dragging){
    const dx=e.clientX-FC.dragX,dy=e.clientY-FC.dragY;
    FC.dragX=e.clientX;FC.dragY=e.clientY;
@@ -3802,16 +4296,25 @@ function initGlobe(){
   const g=pointerGeo(e);
   if(g)setHover(g[0],g[1]);else clearHover()});
  function endDrag(e){
-  FC.dragging=false;FC.lastDrag=performance.now();
-  box.classList.remove('dragging');
+  pts.delete(e.pointerId);
+  FC.lastDrag=performance.now();pinch=0;
+  if(pts.size===1){
+   const p=Array.from(pts.values())[0];
+   FC.dragging=true;FC.dragX=p.x;FC.dragY=p.y}
+  else{FC.dragging=false;box.classList.remove('dragging')}
   try{cv.releasePointerCapture(e.pointerId)}catch(err){}}
  cv.addEventListener('pointerup',endDrag);
  cv.addEventListener('pointercancel',endDrag);
- cv.addEventListener('pointerleave',function(){
-  if(!FC.dragging)clearHover()});
+ cv.addEventListener('pointerleave',function(e){
+  if(!pts.has(e.pointerId)&&!FC.dragging)clearHover()});
  cv.addEventListener('wheel',function(e){
   e.preventDefault();zoomBy(e.deltaY>0?0.9:1.1)},{passive:false});
- cv.addEventListener('dblclick',zoomReset)}
+ cv.addEventListener('dblclick',zoomReset);
+ /* double-tap = 1:1: a touchscreen does not reliably fire dblclick */
+ cv.addEventListener('pointerup',function(e){
+  if(e.pointerType!=='touch'||pts.size)return;
+  const now=performance.now();
+  if(now-lastTap<320){zoomReset();lastTap=0}else lastTap=now})}
 function zoomBy(f){FC.zoom=Math.max(0.5,Math.min(5,FC.zoom*f));
  $id('zoomLbl').textContent='x'+FC.zoom.toFixed(2)}
 function zoomReset(){FC.zoom=1;$id('zoomLbl').textContent='x1.00'}
@@ -3933,7 +4436,7 @@ def render_factory() -> str:
 
 CHARTS_TMPL = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>MT5 TERMINAL - CHARTS</title>
 <style>{{ css|safe }}</style></head>
 <body>
@@ -4235,7 +4738,7 @@ function chLegendHTML(b,idx){
   if(CH.ind.macd&&c.macd.macd[idx]!=null){
    bits.push('<span style="color:#42a5f5">MACD '+chNum(c.macd.macd[idx])+'</span>');
    if(c.macd.signal[idx]!=null)bits.push('<span style="color:#ff9800">SIG '+chNum(c.macd.signal[idx])+'</span>')}
-   if(bits.length)out+'\\\\n'+bits.join('  ')}
+   if(bits.length)out+=' <span style="color:#434651">|</span> '+bits.join('  ')}
  return out}
 function chPaintMeta(){
  const q=CH.quote||{};
@@ -4266,7 +4769,12 @@ async function chLoadSymbols(){
   CH.syms=j.symbols||[];
   const dl=$id('chSyms');
   if(dl)dl.innerHTML=CH.syms.map(function(s){return '<option value="'+esc(s)+'">'}).join('');
-  if(!CH.symbol&&j.default){CH.symbol=j.default;$id('chSym').value=j.default}
+  /* A saved symbol the broker has stopped quoting (XAUUSD goes dead while
+     XAUUSDc/.Z keeps trading) would freeze the chart on old candles with
+     no hint why - fall back to the live default instead. */
+  const known=(CH.syms||[]).map(function(s){return String(s).toUpperCase()});
+  if((!CH.symbol||known.indexOf(String(CH.symbol).toUpperCase())<0)&&j.default){
+   CH.symbol=j.default;const inp=$id('chSym');if(inp)inp.value=j.default}
   chLoad(true)
  }catch(e){chFail(e.message)}}
 async function chLoad(force){
@@ -4601,7 +5109,23 @@ function drawChart(){
  const volTop=padT+priceH+gapV;
  const oscTop=volTop+volH+gapO;
  let lo=Infinity,hi=-Infinity;
- for(const b of view){if(b.h>hi)hi=b.h;if(b.l<lo)lo=b.l}
+ /* Data guard for the auto-fit: one bad print (a broken history bar whose
+    open is a whole minute away, a 50$ wick on a 15 s candle) used to define
+    the whole scale, which squashed every real candle into a strip at the
+    top of the pane and read as "the chart is empty".  Bars whose range is
+    wildly wider than this window's median are left out of the fit - they
+    still draw, just clipped outside the visible band.  Manual axis zoom
+    (pmul/pshift) is unaffected. */
+ const ranges=view.map(function(b){return (+b.h)-(+b.l)})
+  .sort(function(a,b){return a-b});
+ const medRange=ranges[ranges.length>>1]||0;
+ const maxRange=medRange>0?medRange*8:0;
+ for(const b of view){
+  if(maxRange>0&&((+b.h)-(+b.l))>maxRange)continue;
+  if(b.h>hi)hi=b.h;if(b.l<lo)lo=b.l}
+ if(!isFinite(lo)||!isFinite(hi)){
+  lo=Infinity;hi=-Infinity;
+  for(const b of view){if(b.h>hi)hi=b.h;if(b.l<lo)lo=b.l}}
  const inc=function(arr){
   if(!arr)return;
   for(let i=0;i<count;i++){
