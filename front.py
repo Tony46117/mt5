@@ -375,6 +375,8 @@ td.num,th.num{text-align:right;font-family:ui-monospace,Consolas,monospace}
   letter-spacing:1px;color:#fff;border-radius:0px}
 .side.BUY{background:var(--blue2);box-shadow:0 0 10px rgba(77,166,255,.35)}
 .side.SELL{background:var(--red2);box-shadow:0 0 10px rgba(255,92,92,.3)}
+.side.BOTH{background:linear-gradient(90deg,var(--blue2),var(--red2));
+  box-shadow:0 0 10px rgba(150,120,255,.3)}
 .xbtn{background:var(--panel3);border:0;color:var(--dim);
   cursor:pointer;padding:1px 9px;font-size:10.5px;border-radius:0px}
 .xbtn:hover{background:var(--red3);color:var(--red)}
@@ -977,6 +979,15 @@ function fmt(v,d){if(v===null||v===undefined||isNaN(v))return '-';
 function signed(v,d){if(v===null||v===undefined||isNaN(v))return '-';
  return (v>0?'+':'')+fmt(v,d)}
 function cls(v){return v>0?'up':(v<0?'down':'mut')}
+/* Lead time of a news plan: a STOP ORDER plan arms at its own stop_lead_s,
+   every market plan at open_lead_s.  This lives in COMMON_JS because the
+   scheduled page uses it too - it used to be defined only in the panel's
+   script, so one armed news plan made renderSched() throw
+   "newsPlanLead is not defined" and the scheduled page never painted. */
+function newsPlanLead(p){
+ if(String(p.mode||'')==='stop_order'&&p.stop_lead_s!=null)
+  return Number(p.stop_lead_s);
+ return Number(p.open_lead_s!=null?p.open_lead_s:5)}
 /* ---------- gold identity + execution universe ------------------------
    XAUEUR / XAUGBP / GOLDEURO are gold priced in another currency, not a
    substitute for XAUUSD.  They must never be offered for execution or
@@ -3423,10 +3434,6 @@ async function newsLoadPlans(){
    will use (open_ms / close_ms), so the operator can check a plan against
    the offsets they set instead of trusting the T-5s chips.  The event time
    on this row is local too - the UTC copy lives in the event card above. */
-function newsPlanLead(p){
-  if(String(p.mode||'')==='stop_order'&&p.stop_lead_s!=null)
-    return Number(p.stop_lead_s);
-  return Number(p.open_lead_s!=null?p.open_lead_s:5)}
 function newsPlanClock(p){
   const ev=Number(p.event_ms||0);if(!ev)return '';
   const lead=newsPlanLead(p);
@@ -3885,8 +3892,8 @@ SCHEDULED_TMPL = """<!doctype html>
         <section class="panel">
           <div class="sect"><h4>Schedules</h4>
             <div class="right">
-              <span class="chip filter" id="fltALL" onclick="setFilter('ALL')">ALL <b id="cntALL">0</b></span>
-              <span class="chip filter on" id="fltACTIVE" onclick="setFilter('ACTIVE')">ACTIVE <b id="cntACTIVE">0</b></span>
+              <span class="chip filter on" id="fltALL" onclick="setFilter('ALL')">ALL <b id="cntALL">0</b></span>
+              <span class="chip filter" id="fltACTIVE" onclick="setFilter('ACTIVE')">ACTIVE <b id="cntACTIVE">0</b></span>
               <span class="chip filter" id="fltOFF" onclick="setFilter('OFF')">OFF <b id="cntOFF">0</b></span>
               <button class="btn mini blue" onclick="openModal(1)">+ NEW SCHEDULE</button></div></div>
           <div class="tblwrap" id="schedTbl"><div class="empty">loading...</div></div>
@@ -3940,11 +3947,14 @@ function setFilter(f){FILTER=f;
   if(el)el.className='chip filter'+(k===f?' on':'')}
  renderSched()}
 function renderKpis(){
-  const active=(S||[]).filter(s=>s.active);
+  /* count the news plans too - a stop-order straddle is exactly the kind
+     of "armed & counting down" trade this card is about. */
+  const active=(S||[]).filter(s=>s.active).length+
+   (NEWS_PLANS||[]).filter(isNewsActive).length;
   const fired=fresh24(F).length;
   const ok=fresh24(F).filter(r=>r.ok).length;
   const cards=[
-   {k:'ACTIVE SCHEDULES',v:String(active.length),c:'',sub:'armed & counting down'},
+   {k:'ACTIVE SCHEDULES',v:String(active),c:'',sub:'armed & counting down'},
    {k:'FIRED TOTAL',v:String(fired),c:'',sub:'executions in past 24 h'},
    {k:'FIRED OK',v:String(ok),c:'up',sub:'successful executions'},
    {k:'FIRED ERR',v:String(fired-ok),c:fired>ok?'down':'',sub:'failed executions'},
@@ -4001,9 +4011,52 @@ function newsOpenClose(p){
   return {exec_h:o.getHours(),exec_m:o.getMinutes(),exec_s:o.getSeconds(),
           close_h:c.getHours(),close_m:c.getMinutes(),close_s:c.getSeconds(),
           exec_utc:utc(o),close_utc:utc(c)}}
+function isNewsActive(p){
+ return ['scheduled','arming','armed','closing'].indexOf(
+  String(p.status||'scheduled'))>=0}
+/* One news plan -> one table row.  Kept in its own function so a single
+   malformed plan can never abort the whole table (it is mapped with a
+   per-row try/catch below). */
+function newsRow(p){
+ const stopOrder=String(p.mode||'')==='stop_order';
+ const full=String(p.mode||'orders')==='full_margin';
+ const est=(full&&!p.fired_ms)?NEWS_EST[newsEstKey(p)]:null;
+ const autoN=(full&&p.fired_ms&&p.exec_positions!=null)
+   ? (Math.max(0,Number(p.opened||0))+'/'+Number(p.exec_positions))
+   : (est&&est.n!=null?String(est.n):'AUTO');
+ const pairs=Number(p.positions!=null?p.positions:(p.orders||1));
+ const gap=Number(p.gap_pips||0),tp=Number(p.tp_pips||0);
+ const note=stopOrder?(pairs+' BUY STOP + '+pairs+' SELL STOP'+
+   (gap?' \u00b7 gap '+gap+'p':'')+(tp?' \u00b7 TP '+tp+'p':'')):'';
+ const fireMs=Number(p.open_ms!=null?p.open_ms:p.event_ms);
+ return {
+  id: 'news-'+p.id,
+  news_id: String(p.id),
+  news: true,
+  account: p.account,
+  pair: p.symbol,
+  side: stopOrder?'BOTH':String(p.side||'BUY').toUpperCase(),
+  auto: full,
+  lot: full?(p.exec_lot!=null?p.exec_lot:(est?est.lot:null)):p.lot,
+  n_positions: stopOrder?(pairs+'\u00d72'):(full?autoN:pairs),
+  note: note,
+  ...newsOpenClose(p),
+  next_fire: fireMs?new Date(fireMs).toISOString():'',
+  active: isNewsActive(p),
+  status: String(p.status||'scheduled'),
+  closer: p.closer||false,
+  cancellable: !p.fired_ms && ['scheduled','arming'].indexOf(
+    String(p.status||'scheduled'))>=0,
+ };
+}
 function renderSched(){
-  const cnt={ALL:(S||[]).length,ACTIVE:(S||[]).filter(s=>s.active).length,
-   OFF:(S||[]).filter(s=>!s.active).length};
+  for(const k of ['ALL','ACTIVE','OFF']){const el=$id('flt'+k);
+   if(el)el.className='chip filter'+(k===FILTER?' on':'')}
+  const newsActive=(NEWS_PLANS||[]).filter(isNewsActive).length;
+  const cnt={ALL:(S||[]).length+(NEWS_PLANS||[]).length,
+   ACTIVE:(S||[]).filter(s=>s.active).length+newsActive,
+   OFF:(S||[]).filter(s=>!s.active).length+
+    ((NEWS_PLANS||[]).length-newsActive)};
   for(const k in cnt){const el=$id('cnt'+k);if(el)el.textContent=String(cnt[k])}
   let rows=S||[];
   if(FILTER==='ACTIVE')rows=rows.filter(s=>s.active);
@@ -4013,34 +4066,12 @@ function renderSched(){
      with the plan is only the 0.01 floor the API requires.  Printing that
      floor in the lot column read like a contradiction next to the NEWS
      panel's "5 x 0.08" preview, so show what the account would open now. */
-  primeNewsEstimates(NEWS_PLANS.filter(function(p){
+  primeNewsEstimates((NEWS_PLANS||[]).filter(function(p){
     return String(p.mode||'orders')==='full_margin'&&!p.fired_ms}));
-  const newsRows=NEWS_PLANS.map(function(p){
-   const full=String(p.mode||'orders')==='full_margin';
-   const est=(full&&!p.fired_ms)?NEWS_EST[newsEstKey(p)]:null;
-   const autoN=(full&&p.fired_ms&&p.exec_positions!=null)
-     ? (Math.max(0,Number(p.opened||0))+'/'+Number(p.exec_positions))
-     : (est&&est.n!=null?String(est.n):'AUTO');
-   return {
-    id: 'news-'+p.id,
-    news_id: String(p.id),
-    news: true,
-    account: p.account,
-    pair: p.symbol,
-    side: String(p.side||'BUY').toUpperCase(),
-    auto: full,
-    lot: full?(p.exec_lot!=null?p.exec_lot:(est?est.lot:null)):p.lot,
-    n_positions: full?autoN:(p.positions!=null?p.positions:p.orders),
-    ...newsOpenClose(p),
-    next_fire: p.event_ms?new Date(Number(p.event_ms)).toISOString():'',
-    active: ['scheduled','arming','armed','closing'].indexOf(
-      String(p.status||'scheduled'))>=0,
-    status: String(p.status||'scheduled'),
-    closer: p.closer||false,
-    cancellable: !p.fired_ms && ['scheduled','arming'].indexOf(
-      String(p.status||'scheduled'))>=0,
-   };
-  }).filter(s=>FILTER==='ALL'||(FILTER==='ACTIVE'?s.active:!s.active));
+  const newsRows=(NEWS_PLANS||[]).map(function(p){
+   try{return newsRow(p)}catch(e){return null}
+  }).filter(function(s){return s&&(FILTER==='ALL'||
+   (FILTER==='ACTIVE'?s.active:!s.active))});
   window.__retryState={};
   for(const s of rows)if(s.slot_retry)window.__retryState[s.id]=s.slot_retry;
   if(!rows.length&&newsRows.length===0){$id('schedTbl').innerHTML='<div class="empty">'+
@@ -4052,10 +4083,12 @@ function renderSched(){
    allRows.map(s=>'<tr><td class="mut">'+(s.news?'NEWS':s.id)+
     (s.slot_retry?'<div style="color:#eab308;font-weight:600">RETRYING x'+s.slot_retry.tries+
      ' <span class="cd" data-retry="'+s.id+'"></span></div>':'')+'</td><td>acc'+s.account+'</td>'+
-    '<td class="mono">'+esc(s.pair)+'</td>'+
+    '<td class="mono"'+(s.note?' title="'+esc(s.note)+'"':'')+'>'+esc(s.pair)+'</td>'+
     '<td><span class="side '+esc(s.side)+'">'+esc(s.side)+'</span></td>'+
-    '<td class="num"'+(s.auto?' title="full margin - auto-sized at T-5 s from live free margin"':'')+'>'+
-     (s.auto&&s.lot==null?'AUTO':fmt(s.lot,2))+'</td><td class="num">'+s.n_positions+'</td>'+
+    '<td class="num"'+(s.auto?' title="full margin - auto-sized at T-5 s from live free margin"':
+     (s.note?' title="volume of EACH resting stop"':''))+'>'+
+     (s.auto&&s.lot==null?'AUTO':fmt(s.lot,2))+'</td>'+
+    '<td class="num"'+(s.note?' title="'+esc(s.note)+'"':'')+'>'+s.n_positions+'</td>'+
     '<td class="mono" title="'+(s.exec_utc?esc(s.exec_utc)+' UTC':'')+'">'+
      (s.exec_h!==''&&s.exec_h!=null?hhmmss(s.exec_h,s.exec_m,s.exec_s):'-')+'</td>'+
     '<td class="mono" title="'+(s.close_utc?esc(s.close_utc)+' UTC':'')+'">'+
@@ -4063,7 +4096,8 @@ function renderSched(){
     '<td class="mut" style="font-size:11px" data-fire="'+esc(String(s.next_fire||''))+'">'+(s.active?
      '<span class="cd up"></span> \u00b7 ':'')+
     esc(localFire(s.next_fire))+'</td>'+
-    '<td>'+(s.news?'<span class="'+(s.active?'up':'mut')+'">'+esc(s.status.toUpperCase())+'</span>':
+    '<td>'+(s.news?'<span class="'+(s.active?'up':'mut')+'">'+esc(s.status.toUpperCase())+'</span>'+
+     (s.note?'<div class="mut" style="font-size:10px">'+esc(s.note)+'</div>':''):
      (s.active?'<span class="up">ACTIVE</span>':'<span class="mut">OFF</span>'))+'</td>'+
     '<td style="white-space:nowrap">'+
     (s.news?(s.cancellable?'<button class="xbtn" data-news="'+esc(s.news_id)+'" onclick="cancelNewsPlan(this.dataset.news)">CANCEL</button>':'<span class="mut" style="font-size:11px">'+(
@@ -4079,10 +4113,6 @@ async function cancelNewsPlan(id){
 function renderFired(){
   const all = fresh24(F);
   if(!all.length){$id('firedTbl').innerHTML='<div class="empty">no fired trades in the past 24 h</div>';return}
-  const show = FIRED_EXPANDED ? all : all.slice(0, FIRED_PREVIEW);
-  const btn = $id('seeAllBtn');
-  if(btn) btn.textContent = FIRED_EXPANDED ? 'SHOW LESS'
-    : (all.length>FIRED_PREVIEW ? 'SEE ALL (' + (all.length - FIRED_PREVIEW) + ' more)' : 'SEE ALL');
   /* COLLAPSE N-TUPLE FIRES: a schedule of n positions writes n fired rows
      in the same second - same schedule, pair, side, price - and that block
      read exactly like a duplicate schedule had fired.  Collapse every run
@@ -4103,10 +4133,16 @@ function renderFired(){
       stripTicket(last.detail,last.ticket)===stripTicket(r.detail,r.ticket)){
     last._n=(last._n||1)+1}
    else collapsed.push(r)}
+  /* "SEE ALL" used to recompute a `show` slice that nothing rendered, so
+     the log always painted every row.  Slice the COLLAPSED rows now. */
+  const shown=FIRED_EXPANDED?collapsed:collapsed.slice(0,FIRED_PREVIEW);
+  const btn=$id('seeAllBtn');
+  if(btn)btn.textContent=FIRED_EXPANDED?'SHOW LESS':
+   (collapsed.length>FIRED_PREVIEW?'SEE ALL ('+(collapsed.length-FIRED_PREVIEW)+' more)':'SEE ALL');
   $id('firedTbl').innerHTML='<table><tr><th>at</th><th>schedule</th><th>account</th><th>kind</th>'+
    '<th>pair</th><th>side</th><th class="num">lot</th><th>ticket</th><th>result</th>'+
    '<th>detail</th><th class="num">ms</th></tr>'+
-   collapsed.map(r=>'<tr><td class="mut" style="font-size:11px">'+esc(String(r.at).slice(11,19))+'</td>'+
+   shown.map(r=>'<tr><td class="mut" style="font-size:11px" title="'+esc(String(r.at))+'">'+esc(String(r.at).slice(11,19))+'</td>'+
     '<td class="mut">#'+r.schedule_id+(r._n?' <span class="down">x'+r._n+'</span>':'')+'</td><td>acc'+r.account+'</td>'+
     '<td>'+esc(r.kind)+'</td><td class="mono">'+esc(r.pair)+'</td>'+
     '<td><span class="side '+esc(r.side)+'">'+esc(r.side)+'</span></td>'+
@@ -4130,8 +4166,17 @@ async function toggleSchedule(id,isActive){
  try{const j=await post('/api/schedule/update',{id:id,active:!isActive});
   toast('schedule #'+id+(isActive?' paused':' armed')+' - next fire '+(j.next_fire_local||''),true);
   refresh()}catch(e){toast(e.message,false)}}
-function render(){renderSched();renderKpis();renderFired();
- liveLink((SYS&&SYS.system)||{})}
+function render(){
+ /* Each section paints in its own try/catch: one malformed plan or a
+    helper that is missing used to abort render() at renderSched, which
+    left BOTH tables on "loading..." forever. */
+ try{renderSched()}catch(e){
+  const t=$id('schedTbl');
+  if(t)t.innerHTML='<div class="err">schedule render error - '+
+   esc(e&&e.message?e.message:e)+'</div>'}
+ try{renderKpis()}catch(e){}
+ try{renderFired()}catch(e){}
+ try{liveLink((SYS&&SYS.system)||{})}catch(e){}}
 let REFRESHING=false;
 async function refresh(){
   if(REFRESHING||document.hidden)return;
@@ -4139,7 +4184,14 @@ async function refresh(){
   try{const [sch,fired,sys]=await Promise.all([api('/api/schedules',{poll:1}),
    api('/api/fired',{poll:1}),api('/api/dashboard',{poll:1})]);
    S=sch.schedules||[];F=fired.fired||[];SYS=sys;render()}
-  catch(e){linkOffline()}
+  catch(e){linkOffline();
+   /* first load failed: show why instead of sitting on "loading..."
+      forever; the poll keeps retrying and replaces it on success. */
+   const st=$id('schedTbl'),ft=$id('firedTbl');
+   if(S===null&&st)st.innerHTML='<div class="err">schedules unavailable - '+
+    esc(e&&e.message?e.message:e)+' - retrying</div>';
+   if(F===null&&ft)ft.innerHTML='<div class="err">fired log unavailable - '+
+    esc(e&&e.message?e.message:e)+' - retrying</div>'}
   finally{REFRESHING=false}}
 /* ---------- future-trade modal (shared dial-picker version in COMMON_JS) ---------- */
 function openModal(n){openSchedModal(n,null)}
@@ -4163,6 +4215,10 @@ function renderCountdowns(){
    if(st&&st.next_in!=null)el.textContent='\u00b7 next try '+st.next_in+'s'}}
 setInterval(renderCountdowns,1000);
 document.addEventListener('DOMContentLoaded', render);
+/* Returning to the tab should repaint at once instead of waiting for the
+   next poll slot (a hidden tab skips polls and can sleep up to 15 s). */
+document.addEventListener('visibilitychange',function(){
+ if(!document.hidden){loadNewsPlans();refresh()}});
 pollLoop(loadNewsPlans,5000);
 pollLoop(refresh,2000);
 """

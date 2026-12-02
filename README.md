@@ -121,26 +121,32 @@ lives inside the image, so instead put the same line in `.env`
 
 **6. Reach it from your phone or another network**
 
+`run.sh` starts the public tunnel automatically. Run `./tunnel.py` to see
+the link and a live green waveform of the round trip through the tunnel
+next to the same request against the local app. Ctrl-C stops only the
+view; the tunnel keeps running.
+
 ```bash
-./tunnel.sh          # cloudflared; prints the one-time ?token= URL
+./tunnel.py             # link + live green latency wave
+./tunnel.py start       # start it and print the link (no wave)
+./tunnel.py watch       # attach the wave to a running tunnel
+./tunnel.py improve     # measure and keep the faster cloudflared flags
+./tunnel.py status      # provider, pid, public URL, one-time token URL
+./tunnel.py stop        # stop the supervisor and the tunnel
 ```
 
 Cloudflared is the default because its edge is reached over a much shorter
 path than ngrok's from East Africa (measured here: 12/12 fresh connections
 vs 8/12, and ~1.5 s vs up to 10.8 s for `/api/panel`). Open the printed
 `https://.../?token=...` link once - the token is kept as an HttpOnly
-cookie and dropped from the address bar. The launcher then prints one
-latency line per probe - round trip through the tunnel, the same request
-against the local app, and a rolling p50/p95 - so a slow link is visible
-while it happens. `Ctrl-C` stops the meter (the tunnel keeps running),
-`./tunnel.sh stop` stops the tunnel, `./tunnel.sh improve` measures and
-saves a faster cloudflared flag. `./tunnel.sh ngrok` still works.
+cookie and dropped from the address bar. `./tunnel.py ngrok` still works.
+Set `MT5_TUNNEL=0` to boot the stack without a public tunnel.
 
 **7. Stop everything**
 
 ```bash
-bash run.sh stop            # native
-./tunnel.sh stop            # tunnel
+bash run.sh stop            # native (also stops the tunnel)
+./tunnel.py stop            # tunnel only
 docker compose down         # container (add -v only to wipe state)
 ```
 
@@ -570,39 +576,39 @@ one tunnel:
 
 ```bash
 printf 'MT5_API_TOKEN=%s\n' "$(openssl rand -hex 24)" > keys.txt   # once
-./run.sh
-./tunnel.sh             # cloudflared: link, then live latency per probe
-./tunnel.sh latency     # just the meter for a tunnel already running
-./tunnel.sh improve     # measure and keep the faster cloudflared flag
-# or: ./tunnel.sh ngrok | ./tunnel.sh cloudflare | ./tunnel.sh status | ./tunnel.sh stop
+./run.sh                # panel + bridge + tunnel supervisor
+./tunnel.py             # link + live green latency wave
+./tunnel.py improve     # measure and keep the faster cloudflared flags
+# or: ./tunnel.py ngrok | ./tunnel.py cloudflare | ./tunnel.py status | ./tunnel.py stop
 ```
 
-`app.py`, `ci_smoke.py` and `tunnel.sh` all read `keys.txt` (the environment
-wins), so a hand-started app and the launcher can never disagree about
-whether the gate is on. Open the printed `https://.../?token=...` once on the phone; the token is
-stored as an HttpOnly cookie and removed from the address bar. A browser
-that opens a page without the cookie is redirected to the token
-automatically, so the `Unauthorized` page is never shown to a browser -
-only a plain API client without the header gets `401`. The launcher
-refuses to expose the app when no token is available (override only for a
-throwaway test with `TUNNEL_ALLOW_ANONYMOUS=1`).
+`app.py`, `ci_smoke.py` and `tunnel.py` all read `keys.txt` (the
+environment wins), so a hand-started app and the launcher can never
+disagree about whether the gate is on. Open the printed
+`https://.../?token=...` once on the phone; the token is stored as an
+HttpOnly cookie and removed from the address bar. A browser that opens a
+page without the cookie is redirected to the token automatically, so the
+`Unauthorized` page is never shown to a browser - only a plain API client
+without the header gets `401`. The launcher refuses to expose the app
+when no token is available (override only for a throwaway test with
+`TUNNEL_ALLOW_ANONYMOUS=1`).
 
-Instead of a log scroll, `tunnel_latency.py` probes `/health` once per
-second through the public URL and prints the round trip next to the local
-app's own answer, with a rolling p50/p95 and the `state` of the last probe
-(`ok`, or the error class). That separates "the tunnel is slow" from "the
-app is slow" at a glance; the provider log stays on disk in
-`data/tunnel/` for when something breaks, and `TUNNEL_METER=0` restores a
-quiet start. `./tunnel.sh latency` attaches the meter to a running tunnel;
-`./tunnel.sh improve` measures the live link, spins a throwaway second
-tunnel with a candidate flag (IPv4/IPv6 edge, or `--candidates`),
-remeasures the same way, and writes the winner to
-`data/tunnel/cloudflared.flags` - only when p50 drops 10% and p95 does not
-regress, and that file is appended on the next start (a new URL).
+`tunnel.py` is the only tunnel file. It probes `/health` once per second
+through the public URL and the local app, and redraws the round trip as a
+smooth oscillating green waveform in place - no scrolling log. The
+provider log stays in `data/tunnel/` for debugging, and the supervisor
+writes only state changes. It also troubleshoots automatically: a QUIC
+blocked link is retried over http2, repeated failed probes restart the
+agent, a dead agent is restarted, a QUIC-unstable quick tunnel is moved
+to http2, and a sustained high p50 makes it test throwaway tunnels with
+candidate flags (protocol/edge IP) and keep the winner only when p50
+drops >=10% without p95 regressing. A cloudflared that cannot start at
+all falls back to ngrok in auto mode. `./tunnel.py improve` does the same
+measurement on demand and saves `data/tunnel/cloudflared.flags`, appended
+on the next start.
 
-If a cloudflared is
-already running it is reused rather than duplicated - Ctrl-C then stops
-watching only. Useful knobs: `NGROK_REGION=eu|ap|au|sa|jp|in`,
+If a cloudflared is already running it is reused rather than duplicated -
+Ctrl-C then stops watching only. Useful knobs: `NGROK_REGION=eu|ap|au|sa|jp|in`,
 `NGROK_DOMAIN=...` with `NGROK_POOLING=1` for a reserved endpoint, and
 `CF_TUNNEL_TOKEN` / `CF_TUNNEL_NAME` + `CF_HOSTNAME` for a named Cloudflare
 tunnel (a stable hostname instead of a new `*.trycloudflare.com` per

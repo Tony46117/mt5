@@ -268,16 +268,21 @@ EOF
 }
 
 if [ "${1:-}" = "stop" ]; then
-  echo "stopping bridge / app / factory / terminals..."
+  echo "stopping bridge / app / factory / terminals / tunnel..."
   kill_ours TERM bridge.py
   kill_ours TERM app.py
   kill_factory TERM
+  if [ -f "$HERE/tunnel.py" ]; then
+    python3 "$HERE/tunnel.py" stop --quiet 2>/dev/null \
+      || "$HERE/tunnel.py" stop --quiet 2>/dev/null || true
+  fi
   stop_terminals
   echo "all stopped."
   exit 0
 fi
 
 CLEANED=0
+TUNNEL_PID=""
 cleanup() {
   [ "$CLEANED" = 1 ] && return
   CLEANED=1
@@ -285,11 +290,16 @@ cleanup() {
   echo "shutting down..."
   [ -n "${APP_PID:-}" ]    && kill "$APP_PID"    2>/dev/null
   [ -n "${BRIDGE_PID:-}" ] && kill "$BRIDGE_PID" 2>/dev/null
+  [ -n "${TUNNEL_PID:-}" ] && kill "$TUNNEL_PID" 2>/dev/null
   kill_factory TERM
   sleep 1
   [ -n "${APP_PID:-}" ]    && kill -9 "$APP_PID"    2>/dev/null
   [ -n "${BRIDGE_PID:-}" ] && kill -9 "$BRIDGE_PID" 2>/dev/null
+  [ -n "${TUNNEL_PID:-}" ] && kill -9 "$TUNNEL_PID" 2>/dev/null
   kill_factory KILL
+  if [ -f "$HERE/tunnel.py" ]; then
+    python3 "$HERE/tunnel.py" stop --quiet >/dev/null 2>&1 || true
+  fi
   if [ "${MT5_RUN_KEEP_TERMINALS:-0}" != "1" ]; then
     stop_terminals
   else
@@ -365,6 +375,25 @@ if curl -s --max-time 1 http://127.0.0.1:8000/health >/dev/null 2>&1; then
   open_panel
 else
   note "(web panel not answering yet - see $APP_LOG; app pid $APP_PID is running)"
+fi
+
+# The public tunnel is part of the stack: start its watchdog in the
+# background.  It publishes the link, heals broken QUIC/agents and tunes
+# for lower latency; ./tunnel.py attaches the live wave without scrolling
+# a log.  MT5_TUNNEL=0 keeps a LAN-only boot.
+if [ "${MT5_TUNNEL:-1}" != "0" ] && [ -f "$HERE/tunnel.py" ]; then
+  if [ -n "${MT5_API_TOKEN:-}" ] || [ -f "$HERE/keys.txt" ]; then
+    mkdir -p "$HERE/data/tunnel"
+    echo "starting public tunnel supervisor (link/latency: ./tunnel.py)..."
+    "$PY" -u "$HERE/tunnel.py" supervise \
+      >>"$HERE/data/tunnel/supervisor.log" 2>&1 &
+    TUNNEL_PID=$!
+    note "tunnel supervisor up (pid $TUNNEL_PID) - ./tunnel.py shows the link + wave"
+  else
+    note "tunnel not started: no MT5_API_TOKEN in the environment or keys.txt"
+  fi
+elif [ "${MT5_TUNNEL:-1}" = "0" ]; then
+  note "public tunnel disabled (MT5_TUNNEL=0)"
 fi
 
 wait "$BRIDGE_PID"
