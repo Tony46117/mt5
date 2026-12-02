@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sys
+import threading
 import logging
 from pathlib import Path
 from dataclasses import dataclass, field
+
+try:
+    import fcntl
+except ImportError:                      # Windows dev boxes
+    fcntl = None
 
 _WINEPREFIX_ENV = os.getenv("MT5_WINEPREFIX", "").strip()
 WINEPREFIX = Path(_WINEPREFIX_ENV) if _WINEPREFIX_ENV else Path.home() / ".mt5"
@@ -32,6 +39,51 @@ ACCESS_POINT_CACHE_FILE = Path(__file__).resolve().parent / "access_points.json"
 # details"), so a fresh account can be reached before its first successful
 # login has taught the cache anything.
 KNOWN_ACCOUNTS_FILE = Path(__file__).resolve().parent / "known_accounts.json"
+
+_FILE_LOCKS: dict[str, threading.RLock] = {}
+_FILE_LOCKS_GUARD = threading.Lock()
+
+def _thread_lock_for(path: Path) -> threading.RLock:
+    key = str(path)
+    with _FILE_LOCKS_GUARD:
+        lock = _FILE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _FILE_LOCKS[key] = lock
+        return lock
+
+@contextlib.contextmanager
+def file_lock(path: str | Path):
+    """Cross-process advisory lock for a JSON state file.
+
+    The web app, the bridge and the account engine are separate processes
+    that all update session.json and known_accounts.json.  A threading lock
+    only protected each process against itself, so two read-modify-write
+    cycles could interleave (bridge adopts one slot while the engine writes
+    the other) and the later write silently erased the earlier account.
+    Locking a sibling .lock file keeps the critical section short and does
+    not follow the atomic os.replace() of the data file itself.
+    """
+    lock_path = Path(str(path) + ".lock")
+    # One lock per state file: a global lock would invert against the
+    # accounts/session module locks when both are touched at once.
+    with _thread_lock_for(lock_path):
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError:
+            fd = None
+        try:
+            if fd is not None and fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            if fd is not None:
+                try:
+                    if fcntl is not None:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
 
 TERMINALS = {
     1: {
@@ -348,29 +400,33 @@ def register_access_point(server: str, address: str) -> str:
         return ""
     import json
     import tempfile
-    points = dict(learned_access_points())     # never mutate the memo
-    if points.get(name) == norm:
-        return norm
-    points[name] = norm
     global _AP_FILE_CACHE, _AP_LEARNED_CACHE
-    try:
-        fd, tmp = tempfile.mkstemp(dir=str(ACCESS_POINT_CACHE_FILE.parent),
-                                  prefix=".ap.", suffix=".tmp")
+    with file_lock(ACCESS_POINT_CACHE_FILE):
+        _AP_LEARNED_CACHE = None              # re-read the newest file
+        points = dict(learned_access_points())     # never mutate the memo
+        if points.get(name) == norm:
+            return norm
+        points[name] = norm
         try:
-            with os.fdopen(fd, "w") as fh:
-                json.dump(points, fh, separators=(",", ":"), sort_keys=True)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, ACCESS_POINT_CACHE_FILE)
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-        _AP_FILE_CACHE = None
-        _AP_LEARNED_CACHE = None
-    except OSError:
-        return ""
+            fd, tmp = tempfile.mkstemp(dir=str(ACCESS_POINT_CACHE_FILE.parent),
+                                      prefix=".ap.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w") as fh:
+                    json.dump(points, fh, separators=(",", ":"), sort_keys=True)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, ACCESS_POINT_CACHE_FILE)
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+            _AP_FILE_CACHE = None
+            _AP_LEARNED_CACHE = None
+        except OSError:
+            return ""
     return norm
 
 
@@ -397,6 +453,37 @@ def all_access_points() -> dict[str, dict]:
             out[f"env:{key}"] = {"address": normalize_access_point(value),
                                  "source": "env"}
     return out
+
+def server_for_access_point(address: str) -> str:
+    """Best trade-server NAME for a host:port access point.
+
+    MT5's EA header echoes the *configured* Server= value, so a terminal
+    booted through an access point can report "host:port" as its server.
+    Storing that in the session would make the next boot fall back to a
+    default server name and never connect.  Resolve it back to the real
+    name using the servers this box already knows (built-ins, registry,
+    learned cache and the saved-account book).
+    """
+    norm = normalize_access_point(address)
+    if not norm:
+        return ""
+    names: list[str] = []
+    names.extend(SERVER_ACCESS_POINTS.keys())
+    try:
+        names.extend(learned_access_points().keys())
+        names.extend(_registry_file_points().keys())
+        names.extend(saved_account_servers().values())
+    except Exception:
+        pass
+    seen: set[str] = set()
+    for name in names:
+        name = str(name or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        if norm in access_point_candidates(name):
+            return name
+    return ""
 
 @dataclass(frozen=True, slots=True)
 class Config:

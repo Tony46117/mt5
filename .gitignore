@@ -19,3 +19,4 @@ access_points.json
 instructions.txt
 news_plans.json
 news_plans.json.tmp
+*.json.lock

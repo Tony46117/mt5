@@ -37,6 +37,9 @@ jobs:
       - name: Byte-compile every module
         run: python -m compileall -q -x '(\.git|__pycache__|data)' .
 
+      - name: Unit tests (account state + executor concurrency)
+        run: python -m unittest -v test_account_state test_executor
+
       - name: Boot the app and render every page
         run: python ci_smoke.py --port 8000 --log ci_app.log
 

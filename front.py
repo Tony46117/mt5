@@ -2673,7 +2673,7 @@ async function engSubmitLogin(){
  fb.textContent='logging in...';fb.className='feedback';
  const j=await engAct('/api/engine/login',{terminal:ENGFORM_T,login:login,
   password:password,server:server});
- if(j){fb.textContent='';fb.className='feedback ok';engCloseForm()}}
+ if(j){fb.textContent='';fb.className='feedback ok';engCloseForm();engPollSaved()}}
 function engLogin(t){engOpenForm(t)}
 /* ---------- saved accounts: store once, log in with one click ---------- */
 let ENGSAVED=null;
@@ -2699,6 +2699,18 @@ async function engPollSaved(){
  try{const j=await api('/api/engine/accounts');
   ENGSAVED=j.accounts||[];engSavedRender()}catch(e){}}
 async function engSavedLogin(login,t){
+ const a=(ENGSAVED||[]).find(x=>String(x.login)===String(login));
+ if(!a||!a.has_password){
+  /* No stored password: open the inline login form prefilled instead of
+     sending an empty one and failing with "password is required". */
+  engOpenForm(t);
+  $id('engLoginIn').value=login;
+  $id('engServerIn').value=(a&&a.server)||'';
+  $id('engPassIn').value='';
+  const fb=$id('engFeedback');
+  if(fb){fb.textContent='this account has no saved password - type it once';
+   fb.className='feedback'}
+  return}
  await engAct('/api/engine/login',{terminal:t,login:login,
   password:'',server:''})}
 async function engSavedDel(login){

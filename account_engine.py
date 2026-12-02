@@ -24,8 +24,8 @@ terminal, built on top of the existing session / spot / bridge plumbing
 
 Deliberately NOT touched: executor.py, the scheduler, database schema,
 and bridge.py's supervisor loops.  This engine cooperates with the
-supervisor by writing through session.set_accounts() exactly like the
-existing adoption path does.
+supervisor by writing only its own terminal slot through
+session.update_accounts(), exactly like the existing adoption path.
 """
 
 from __future__ import annotations
@@ -547,12 +547,22 @@ class TerminalWorker(threading.Thread):
             cur = {}
         cur_login = str(cur.get("login", ""))
         if cur_login == login and self._authorized(login, cur, 0.0):
-            accs = session.load()
-            accs[self.inst] = {"login": login, "password": password,
-                               "server": server}
-            session.set_accounts(accs, persist=True)
+            # The terminal is already authorized as `login`; a password
+            # typed into the switch form was NOT tested by the broker.
+            # Keep an existing saved password instead of overwriting a
+            # working one with a typo (that made later relogins fail).
+            prev = session.get(self.inst)
+            known = known_accounts.get(login) or {}
+            old_pw = ((prev.get("password", "")
+                       if str(prev.get("login", "")) == login else "")
+                      or known.get("password", ""))
+            keep_pw = old_pw or password
+            session.update_accounts(
+                {self.inst: {"login": login, "password": keep_pw,
+                             "server": server}}, persist=True)
             try:
-                known_accounts.remember(login, password, server)
+                known_accounts.remember(login, "" if old_pw else password,
+                                        server)
             except ValueError:
                 pass
             if ap:
@@ -566,12 +576,12 @@ class TerminalWorker(threading.Thread):
                     f"without a restart (matched in {matched_in:.0f}s)"
                     + ("" if synced else " - broker sync pending"))
 
-        # write the slot (the other terminal's slot stays untouched)
-        prev = session.load()
-        accs = dict(prev)
-        accs[self.inst] = {"login": login, "password": password,
-                           "server": server}
-        session.set_accounts(accs, persist=True)
+        # write only this terminal's slot (the other slot may be changing
+        # in the bridge process at the same moment)
+        prev = dict(session.get(self.inst) or {})
+        session.update_accounts(
+            {self.inst: {"login": login, "password": password,
+                         "server": server}}, persist=True)
         try:
             known_accounts.remember(login, password, server)
         except ValueError:
@@ -593,10 +603,11 @@ class TerminalWorker(threading.Thread):
                 login, server=server,
                 boot_ts=last_launch_ts(self.inst))
         except Exception:
-            # roll the session back so the supervisor does not chase a
-            # doomed account with repeated heal-restarts into it
+            # roll this slot back (not the whole session - the other
+            # terminal may have switched meanwhile)
             try:
-                session.set_accounts(prev, persist=True)
+                session.update_accounts({self.inst: prev or None},
+                                        persist=True)
             except Exception:
                 pass
             raise
@@ -668,14 +679,15 @@ class TerminalWorker(threading.Thread):
                 log.warning(f"terminal {self.inst}: adopting account {login} "
                             f"before the broker delivered account details "
                             f"(no currency after {SYNC_TIMEOUT_S:.0f}s)")
-        server = str(h.get("server", "")) or "MetaQuotes-Demo"
+        server = (session.sanitize_server(login,
+                                          str(h.get("server", "")))
+                  or "MetaQuotes-Demo")
         known = known_accounts.get(login)
         password = (known or {}).get("password", "")
 
-        accs = session.load()
-        accs[self.inst] = {"login": login, "password": password,
-                           "server": server}
-        session.set_accounts(accs, persist=True)
+        session.update_accounts(
+            {self.inst: {"login": login, "password": password,
+                         "server": server}}, persist=True)
         try:
             known_accounts.remember(login, password, server)
         except ValueError:
@@ -689,9 +701,7 @@ class TerminalWorker(threading.Thread):
     def _do_logout(self) -> str:
         sp = _spot()
         login = session.get(self.inst).get("login", "")
-        accs = session.load()
-        accs.pop(self.inst, None)
-        session.set_accounts(accs, persist=True)
+        session.update_accounts({self.inst: None}, persist=True)
         # scrub credentials from both start config and common.ini, then boot
         # logged out so the terminal cannot silently reconnect
         sp.scrub_start_cfg(self.inst)
@@ -785,6 +795,16 @@ class AccountEngine:
             if not server:
                 server = known.get("server", "")
         validate_credentials(login, password, server)
+        server = session.sanitize_server(login, server) or server
+        # Persist the identity BEFORE the terminal is touched.  A failed
+        # switch (unknown server, wrong password, broker offline) used to
+        # leave no trace of an account the operator had just typed - it
+        # looked erased after the error.  Never overwrite a saved password
+        # here; the success path below stores the verified one.
+        try:
+            known_accounts.remember(login, "", server)
+        except ValueError:
+            pass
         return self._enqueue(Op(self._next_id(), "login", terminal,
                                 {"login": login,
                                  "password": password,
@@ -910,7 +930,8 @@ class AccountEngine:
                 "want_login": want,
                 "want_server": stored.get("server", ""),
                 "login": got,
-                "server": h.get("server", "") if h else "",
+                "server": (session.sanitize_server(
+                    got, h.get("server", ""), warn=False) if h else ""),
                 "broker": h.get("broker", "") if h else "",
                 "mode": mode,                      # demo / contest / live
                 "currency": h.get("currency", "") if h else "",
@@ -947,6 +968,7 @@ class AccountEngine:
 
     def remember(self, login: str, password: str = "", server: str = "",
                  label: str = "") -> dict:
+        server = session.sanitize_server(login, server) or server
         return known_accounts.remember(login, password, server, label)
 
     def set_access_point(self, server: str, address: str) -> dict:
