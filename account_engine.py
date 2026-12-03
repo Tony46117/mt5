@@ -45,7 +45,7 @@ import accounts as known_accounts
 
 log = setup_logging(__name__)
 
-WAIT_LOGIN_TIMEOUT_S = 120.0
+WAIT_LOGIN_TIMEOUT_S = 180.0
 # A CXM login can be authorized by the broker late (78 s observed) while the
 # EA header still shows the old account.  Once the journal proves the trade
 # server accepted the credentials, the header gets this long to catch up
@@ -64,11 +64,14 @@ FAST_POLL_WINDOW_S = 15.0
 # process is younger than BOOT_GRACE_S, a live old login (or login 0) just
 # means "still starting".  Past grace, STUCK_LOGIN_S of live-wrong-login
 # fails fast with an actionable message.
-BOOT_GRACE_S = 60.0
+# Measured on this box: a cold wine boot reached "successfully initialized"
+# 80 s after launch (10:55:58 spawn -> 10:57:18 init), so a 60 s grace
+# declared healthy switches "rejected" while MT5 was still starting.
+BOOT_GRACE_S = 100.0
 # A live feed (EA writing) that keeps reporting a DIFFERENT real login this
 # long AFTER boot grace means MT5 has settled and rejected the switch
 # (wrong password, or server it cannot resolve) - fail fast with an
-# actionable message instead of burning the whole 90 s timeout.  Only
+# actionable message instead of burning the whole 180 s timeout.  Only
 # counts while the feed is live AND shows a real (non-empty) other login;
 # a logged-out/empty feed means the terminal is still booting/connecting.
 STUCK_LOGIN_S = 30.0
@@ -398,7 +401,10 @@ class TerminalWorker(threading.Thread):
                             self._never_attempted_error(want, server))
                 stuck_since = 0.0
             elif got and got not in ("0", "?"):
-                if live and past_grace:
+                if live and past_grace and boot_ts:
+                    # Only a boot we watched can be "settled": without boot_ts
+                    # (terminal started before this process) wall-clock proves
+                    # nothing, so let the timeout decide instead of guessing.
                     if not stuck_since:
                         stuck_since = time.monotonic()
                     elif time.monotonic() - stuck_since > STUCK_LOGIN_S:
@@ -408,7 +414,7 @@ class TerminalWorker(threading.Thread):
                             f"(wrong password, or server "
                             f"{server or '?'} unknown to this MT5 install - "
                             f"log in once manually inside MT5, then ADOPT)")
-                elif not live or not past_grace:
+                elif not (live and past_grace and boot_ts):
                     stuck_since = 0.0
             else:
                 stuck_since = 0.0
@@ -820,6 +826,14 @@ class AccountEngine:
             self.start()
             cur = self._active.get(op.terminal)
             if cur:
+                # A second click on the same account is not an error: return
+                # the switch already in flight so the panel reports one
+                # honest progress line instead of "busy - try again".
+                same = (cur.op == op.op == "login"
+                        and str(cur.args.get("login", ""))
+                        == str(op.args.get("login", "")))
+                if same:
+                    return cur
                 raise EngineError(f"terminal {op.terminal} is busy running "
                                   f"'{cur.op}' ({cur.state}) - try again in "
                                   f"a moment")
