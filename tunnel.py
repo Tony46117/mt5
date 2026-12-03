@@ -79,6 +79,29 @@ def load_token() -> str:
         pass
     return ""
 
+def load_setting(name: str) -> str:
+    """Environment first, then the gitignored keys.txt app.py also reads."""
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    try:
+        with open(HERE / "keys.txt", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith(name + "="):
+                    return line.split("=", 1)[1].strip().strip("\"'")
+    except OSError:
+        pass
+    return ""
+
+def host_only(value: str) -> str:
+    """Plain hostname from CF_HOSTNAME/--hostname (never lstrip a scheme: it eats leading letters)."""
+    host = value.strip().rstrip("/")
+    for scheme in ("https://", "http://"):
+        if host.startswith(scheme):
+            return host[len(scheme):]
+    return host
+
 def atomic_write(path: str | Path, text: str) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -408,10 +431,12 @@ class TunnelError(RuntimeError):
     pass
 
 class Tunnel:
-    def __init__(self, state: str, provider: str = "auto", token: str = "", events=None):
+    def __init__(self, state: str, provider: str = "auto", token: str = "", events=None, named: bool = False, hostname: str = ""):
         self.state = state
         self.requested = provider
         self.token = token
+        self.named = named
+        self.hostname = hostname
         self.provider = ""
         self.url = ""
         self.flags: list[str] = []
@@ -443,10 +468,10 @@ class Tunnel:
     def current_url(self, provider: str | None = None) -> str:
         provider = provider or self.provider
         if provider == "cloudflare":
-            hostname = os.environ.get("CF_HOSTNAME", "").strip()
-            named = os.environ.get("CF_TUNNEL_TOKEN") or os.environ.get("CF_TUNNEL_NAME")
+            hostname = self.hostname or load_setting("CF_HOSTNAME")
+            named = load_setting("CF_TUNNEL_TOKEN") or load_setting("CF_TUNNEL_NAME")
             if hostname and named:
-                return f"https://{hostname.lstrip('https://').rstrip('/')}"
+                return f"https://{host_only(hostname)}"
             return cf_url_from_log(self.logfile(provider))
         if provider == "ngrok":
             return ngrok_url()
@@ -465,10 +490,20 @@ class Tunnel:
                 atomic_write(self.link_file, url + "\n")
             except OSError:
                 pass
+    def cf_named(self) -> tuple[str, str, str]:
+        """(token, name, host) for a stable named tunnel; the host is mandatory."""
+        return (load_setting("CF_TUNNEL_TOKEN"),
+                load_setting("CF_TUNNEL_NAME"),
+                host_only(self.hostname or load_setting("CF_HOSTNAME")))
+    def named_ready(self) -> bool:
+        token, name, host = self.cf_named()
+        return bool((token or name) and host)
     def choose(self) -> str:
         if self.requested in PROVIDERS:
             return self.requested
-        if os.environ.get("CF_TUNNEL_TOKEN") or os.environ.get("CF_TUNNEL_NAME"):
+        # A token alone is not enough: without the routed hostname a named
+        # tunnel has no public URL, so keep the working provider until then.
+        if self.named or self.named_ready():
             return "cloudflare"
         if shutil.which("cloudflared"):
             return "cloudflare"
@@ -515,14 +550,34 @@ class Tunnel:
         raise TunnelError(f"unknown provider {provider}")
     def _cloudflared_args(self, named: bool, extra=None) -> list[str]:
         if named:
-            if os.environ.get("CF_TUNNEL_TOKEN"):
-                return ["tunnel", "run", "--token", os.environ["CF_TUNNEL_TOKEN"]]
-            return ["tunnel", "run", os.environ["CF_TUNNEL_NAME"]]
+            token = load_setting("CF_TUNNEL_TOKEN")
+            if token:
+                return ["tunnel", "run", "--token", token]
+            tname = load_setting("CF_TUNNEL_NAME")
+            if tname:
+                return ["tunnel", "run", tname]
+            # Never fall back to a quick tunnel here: that is a new random URL
+            # every start, which is exactly what --named is meant to prevent.
+            raise TunnelError(
+                "a named cloudflared tunnel needs CF_TUNNEL_TOKEN (or CF_TUNNEL_NAME)\n"
+                "add it to keys.txt or export it, then retry\n"
+                "or drop --named for a random quick-tunnel URL")
         return (["tunnel", "--url", local_base(), "--no-autoupdate"] + list(extra or []))
     def _start_cloudflare(self) -> str:
         if not shutil.which("cloudflared"):
             raise TunnelError("cloudflared is not installed")
-        named = bool(os.environ.get("CF_TUNNEL_TOKEN") or os.environ.get("CF_TUNNEL_NAME"))
+        token, tname, host = self.cf_named()
+        if self.named and not (token or tname):
+            raise TunnelError(
+                "--named needs CF_TUNNEL_TOKEN (or CF_TUNNEL_NAME)\n"
+                "add it to keys.txt or export it, then retry")
+        # A token/name pins the tunnel, not the URL: the public hostname lives in
+        # the Cloudflare route, so it has to be known before we can print a link.
+        if self.named and not host:
+            raise TunnelError(
+                "a named cloudflared tunnel needs CF_HOSTNAME (the hostname routed to it)\n"
+                "add CF_HOSTNAME=panel.example.com to keys.txt, or pass --hostname")
+        named = bool((token or tname) and host)
         extra = read_flags(self.state)
         self.flags = list(extra)
         args = self._cloudflared_args(named, extra)
@@ -535,8 +590,7 @@ class Tunnel:
             if not self.alive("cloudflare"):
                 tail = "\n".join(read_text(log).splitlines()[-12:])
                 raise TunnelError(f"cloudflared exited ({log})\n{tail}")
-            host = os.environ.get("CF_HOSTNAME", "").strip()
-            return f"https://{host.lstrip('https://')}" if host else ""
+            return f"https://{host_only(host)}"
         url = self._wait_cf_url(log, pidfile, 30)
         if not url:
             tail = "\n".join(read_text(log).splitlines()[-12:])
@@ -982,7 +1036,7 @@ class Monitor:
 def cmd_start(args, token: str) -> int:
     preflight(local_base(), token)
     events = Events(args.state, quiet=args.quiet)
-    tunnel = Tunnel(args.state, args.provider, token, events)
+    tunnel = Tunnel(args.state, args.provider, token, events, named=args.named, hostname=args.hostname)
     url = tunnel.ensure()
     print()
     print(f"provider   : {tunnel.provider}")
@@ -991,7 +1045,7 @@ def cmd_start(args, token: str) -> int:
     if link:
         print(f"open once  : {link}")
         print("             (the token is kept out of history after the redirect)")
-        print("              and stored as an HttpOnly cookie)")
+        print("              and stored as an HttpOnly cookie")
     print()
     print("the tunnel runs in the background; ./tunnel.py shows the link and latency")
     print("./tunnel.py stop   ends it")
@@ -999,7 +1053,7 @@ def cmd_start(args, token: str) -> int:
 
 def build_monitor(args, token: str, tui: bool) -> Monitor:
     events = Events(args.state, quiet=args.quiet, stdout=not tui)
-    tunnel = Tunnel(args.state, args.provider, token, events)
+    tunnel = Tunnel(args.state, args.provider, token, events, named=args.named, hostname=args.hostname)
     url = tunnel.ensure()
     if not tui:
         print(f"tunnel : {url}")
@@ -1036,7 +1090,7 @@ def cmd_supervise(args, token: str) -> int:
     signal.signal(signal.SIGINT, _term)
     try:
         preflight(local_base(), token)
-        tunnel = Tunnel(args.state, args.provider, token, events)
+        tunnel = Tunnel(args.state, args.provider, token, events, named=args.named, hostname=args.hostname)
         while not stop.is_set():
             try:
                 url = tunnel.ensure()
@@ -1145,6 +1199,8 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--no-tune", dest="tune", action="store_false", default=True)
         else:
             p.set_defaults(tune=False)
+        p.add_argument("--named", action="store_true", help="use named cloudflared tunnel (stable URL)")
+        p.add_argument("--hostname", default=os.environ.get("CF_HOSTNAME", ""), help="hostname for named tunnel")
     add_common(sub.add_parser("run", help="start + show link and latency"))
     add_common(sub.add_parser("start", help="start and print the link"))
     add_common(sub.add_parser("supervise", help="headless watchdog"))
@@ -1175,6 +1231,13 @@ def main(argv=None) -> int:
     elif argv[0] in aliases:
         cmd = aliases[argv[0]]
         argv = [cmd] + (["--provider", argv[0]] if argv[0] in ("cloudflare", "ngrok") else []) + argv[1:]
+    # keys.txt is the project's secret store; mirror the CF_* values into the
+    # environment so the cloudflare path behaves the same as an exported shell.
+    for _name in ("CF_TUNNEL_TOKEN", "CF_TUNNEL_NAME", "CF_HOSTNAME"):
+        if not os.environ.get(_name):
+            _value = load_setting(_name)
+            if _value:
+                os.environ[_name] = _value
     ap = build_parser()
     args = ap.parse_args(argv)
     cmd = args.cmd or "run"
