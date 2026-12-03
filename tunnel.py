@@ -94,6 +94,16 @@ def load_setting(name: str) -> str:
         pass
     return ""
 
+def ngrok_binary() -> str:
+    """The long-lived ngrok binary, not the pyngrok wrapper that exits after spawning it."""
+    override = load_setting("NGROK_BIN")
+    if override and os.access(override, os.X_OK):
+        return override
+    real = Path.home() / ".config" / "ngrok" / "ngrok"
+    if real.is_file() and os.access(real, os.X_OK):
+        return str(real)
+    return shutil.which("ngrok") or "ngrok"
+
 def host_only(value: str) -> str:
     """Plain hostname from CF_HOSTNAME/--hostname (never lstrip a scheme: it eats leading letters)."""
     host = value.strip().rstrip("/")
@@ -505,6 +515,10 @@ class Tunnel:
         # tunnel has no public URL, so keep the working provider until then.
         if self.named or self.named_ready():
             return "cloudflare"
+        # A reserved ngrok domain is the only stable URL configured so far, and
+        # a quick tunnel would hand out a new random hostname on every start.
+        if load_setting("NGROK_DOMAIN") and shutil.which("ngrok"):
+            return "ngrok"
         if shutil.which("cloudflared"):
             return "cloudflare"
         if shutil.which("ngrok"):
@@ -528,7 +542,9 @@ class Tunnel:
                 stop_pidfile(self.pidfile(candidate))
         chosen = self.choose()
         order = [chosen]
-        if self.requested == "auto":
+        # Never trade a pinned URL for a random one just to stay online.
+        pinned = chosen == "ngrok" and bool(load_setting("NGROK_DOMAIN"))
+        if self.requested == "auto" and not pinned:
             order += [p for p in PROVIDERS if p != chosen]
         errors = []
         for provider in order:
@@ -641,13 +657,14 @@ class Tunnel:
             time.sleep(0.25)
         return ""
     def _start_ngrok(self) -> str:
-        if not shutil.which("ngrok"):
+        binary = ngrok_binary()
+        if not shutil.which(binary):
             raise TunnelError("ngrok is not installed")
         existing = ngrok_url()
         if existing:
             return existing
         args = ["http", local_base(), "--log", "stdout", "--log-format", "logfmt"]
-        region = os.environ.get("NGROK_REGION", "").strip()
+        region = load_setting("NGROK_REGION")
         if region:
             region_cfg = os.path.join(self.state, "ngrok-region.yml")
             atomic_write(region_cfg, f'version: "2"\nregion: "{region}"\n')
@@ -656,7 +673,9 @@ class Tunnel:
                 args += ["--config", user_cfg, "--config", region_cfg]
             else:
                 args += ["--config", region_cfg]
-        domain = os.environ.get("NGROK_DOMAIN", "").strip()
+        # NGROK_DOMAIN=pinned.ngrok-free.dev keeps the public URL identical on
+        # every start; an ephemeral tunnel gets a new one each time.
+        domain = host_only(load_setting("NGROK_DOMAIN"))
         if domain:
             args += ["--url", f"https://{domain}"]
             if env_flag("NGROK_POOLING", False):
@@ -664,7 +683,7 @@ class Tunnel:
         log = self.logfile("ngrok")
         pidfile = self.pidfile("ngrok")
         self.events("starting ngrok -> " + local_base())
-        spawn_detached(["ngrok"] + args, log, pidfile)
+        spawn_detached([binary] + args, log, pidfile)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             url = ngrok_url()
