@@ -133,6 +133,15 @@ TRADING_DAYS = tuple(int(x) for x in
 
 EXEC_NEXT_FILE = "exec_next.txt"
 
+# A write command is flighted the instant its file is renamed into place and
+# exec_next.txt points at it; the broker ack only confirms the fill.  Wait
+# this long for that confirmation (a healthy EA round trip is ~1 ms), then
+# return without blocking the caller on an ack that may never arrive.  The
+# command is already in the terminal either way.  Read-only commands
+# (PING/PROBE/HIST/MARGIN) still wait their full timeout: their whole purpose
+# is the answer.
+FAST_ACK_GRACE_S = float(os.getenv("MT5_FAST_ACK_GRACE", "0.25"))
+
 class _OutReader:
     """Reader for the EA's exec_out.csv.
 
@@ -281,7 +290,8 @@ class SendCommand:
         return cid, cmd_file
 
     def _await_result(self, cid: str, cmd_file, files_dir, out_path,
-                      ptr_file, deadline: float) -> tuple[bool, str]:
+                      ptr_file, deadline: float,
+                      diagnose: bool = True) -> tuple[bool | None, str]:
         t0 = time.monotonic()
         next_assert = 0.0
         ptr_tmp = files_dir / f"exec_next.{cid}.tmp"
@@ -311,6 +321,10 @@ class SendCommand:
         res = self._parse_out(b"\n".join(reader.rescan()), cid)
         if res is not None:
             return res[0] == "OK", res[1]
+        if not diagnose:
+            # None means "no ack yet", NOT a rejection: the command file was
+            # written and the EA was pointed at it before this wait began.
+            return None, ""
         return self._not_responding(cid)
 
     def _not_responding(self, cid: str) -> tuple[bool, str]:
@@ -378,6 +392,7 @@ class SendCommand:
 
     def send(self, *parts: str, timeout: float | None = None) -> tuple[bool, str]:
         to = self.timeout if timeout is None else timeout
+        read_only = bool(parts) and str(parts[0]).upper() in _READ_ONLY_COMMANDS
         with self._command_lock((parts,)):
             files_dir, out_path, ptr_file = self._get_paths()
             try:
@@ -388,8 +403,28 @@ class SendCommand:
                 cid, cmd_file = self._write_cmd(files_dir, parts)
             except OSError as exc:
                 return False, f"cannot write command file: {exc}"
-            return self._await_result(cid, cmd_file, files_dir, out_path,
-                                      ptr_file, time.monotonic() + to)
+            # Point the EA at the file NOW.  Without this pointer the command
+            # sits until the terminal's next timer tick - the exact lag a
+            # "return immediately" patch introduced.  The pointer costs
+            # microseconds and the EA consumes the file in the same pass.
+            try:
+                ptr_tmp = files_dir / f"exec_next.{cid}.tmp"
+                ptr_tmp.write_text(cmd_file.name, encoding="ascii")
+                ptr_tmp.replace(ptr_file)
+            except OSError:
+                pass
+            if read_only:
+                return self._await_result(cid, cmd_file, files_dir, out_path,
+                                          ptr_file, time.monotonic() + to)
+            # A write is already in the terminal; never wait out a lost ack.
+            # A healthy ack still arrives in ~1 ms, so price/ticket come back
+            # when the EA is answering.
+            ok, detail = self._await_result(
+                cid, cmd_file, files_dir, out_path, ptr_file,
+                time.monotonic() + min(to, FAST_ACK_GRACE_S), diagnose=False)
+        if ok is None:
+            return True, "sent"
+        return ok, detail
 
     @staticmethod
     def _match_lines(lines, queued, got) -> None:
@@ -431,14 +466,29 @@ class SendCommand:
                 ptr_tmp.replace(ptr_file)
             except OSError:
                 pass
-        return True, f"sent {parts[0]} ({cmd_file.name})"
+        return True, ""
 
     def send_batch(self, *commands: tuple[str, ...],
-                   timeout: float | None = None) -> list[tuple[bool, str]]:
+                   timeout: float | None = None,
+                   grace: float | None = None) -> list[tuple[bool, str]]:
+        """Write every command file, point the EA at the first, then wait.
+
+        All files are in the channel before the first wait, so the whole
+        basket is handed to the broker in one drain - batching is what makes
+        it fast, not what makes it slow.  For order commands the ack wait is
+        capped at `grace` (default FAST_ACK_GRACE_S); a missing ack means
+        "flighted, not confirmed", never "rejected".  Read-only commands
+        still wait their full timeout because their data is the answer.
+        """
         results: list[tuple[bool, str]] = [(False, "no command")] * len(commands)
         if not commands:
             return results
         to = self.timeout if timeout is None else timeout
+        read_only = all(parts and str(parts[0]).upper() in _READ_ONLY_COMMANDS
+                        for parts in commands)
+        if not read_only:
+            cap = FAST_ACK_GRACE_S if grace is None else max(0.0, float(grace))
+            to = min(to, cap)
         with self._command_lock(commands):
             files_dir, out_path, ptr_file = self._get_paths()
             try:
@@ -461,6 +511,17 @@ class SendCommand:
             ptr_tmp = files_dir / f"exec_next.batch.{uuid.uuid4().hex[:6]}.tmp"
             reader = _OutReader(out_path)
             try:
+                # Point at the first file even when the grace is zero: the
+                # pointer is what makes the EA drain this pass, not the next.
+                first = next((cf for _cid, cf, err in queued
+                              if cf is not None and err is None), None)
+                if first is not None:
+                    try:
+                        ptr_tmp.write_text(first.name, encoding="ascii")
+                        ptr_tmp.replace(ptr_file)
+                        next_assert = time.monotonic() + EXEC_REASSERT_INTERVAL
+                    except OSError:
+                        pass
                 while time.monotonic() < deadline and any(r is None for r in got):
                     now = time.monotonic()
                     pending = [cf for (cid, cf, err), r in zip(queued, got)
@@ -490,9 +551,18 @@ class SendCommand:
                     results[i] = got[i]
                 elif err is not None:
                     results[i] = (False, f"cannot write command file: {err}")
-                else:
+                elif read_only:
                     results[i] = (False, self._diagnose_unresponsive(cid))
+                else:
+                    # The file is in the terminal; a missing ack is not a
+                    # rejection.  The caller's book check decides the truth.
+                    results[i] = (True, "sent")
         return results
+
+    def dispatch_batch(self, *commands: tuple[str, ...],
+                       timeout: float | None = None) -> list[tuple[bool, str]]:
+        """Write a whole basket and return at once, with no ack wait."""
+        return self.send_batch(*commands, timeout=timeout, grace=0.0)
 
     def open_trade(self, symbol: str, side: str, lot: float,
                    magic: int = 777001, comment: str = "py",

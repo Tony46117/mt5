@@ -1101,7 +1101,16 @@ def cmd_watch(args, token: str) -> int:
 
 def cmd_supervise(args, token: str) -> int:
     events = Events(args.state, quiet=args.quiet)
-    atomic_write(os.path.join(args.state, "supervisor.pid"), f"{os.getpid()}\n")
+    # One supervisor only.  Two of them each start ngrok on the same reserved
+    # domain, evict each other with ERR_NGROK_334 and produce a link that
+    # resets every ~20 s.  run.sh + a manual start used to create exactly that.
+    pid_path = os.path.join(args.state, "supervisor.pid")
+    old = read_pid(pid_path)
+    if old and old != os.getpid() and pid_alive(old) \
+            and "tunnel.py" in process_args(old):
+        events(f"supervisor already running (pid {old}) - not starting a second")
+        return 0
+    atomic_write(pid_path, f"{os.getpid()}\n")
     stop = threading.Event()
     def _term(_signum, _frame):
         stop.set()

@@ -84,19 +84,69 @@ def foreign_positions(inst: int) -> list[dict]:
     """Open positions on this slot that this app did NOT place."""
     return [p for p in read_positions(inst) if is_foreign_position(p)]
 
+def parse_header(raw: str) -> dict:
+    """Header line of an already-read trades.csv body.
+
+    Kept beside parse_trades() so a caller can parse the header and the
+    rows from the SAME read.  Reading them separately let a torn read pair
+    one frame's header with another frame's rows (or an empty body), which
+    made the panel flash an empty book while the EA rewrote the file.
+    """
+    for line in raw.splitlines():
+        parts = [p.strip() for p in line.split("\t")]
+        if parts and parts[0] == "NONE":
+            h: dict = {"positions": int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0}
+            if len(parts) > 4:
+                h["login"] = parts[2]
+                h["server"] = parts[3]
+            if len(parts) > 5:
+                h["balance"] = parts[4]
+                h["equity"] = parts[5]
+            if len(parts) > 15:
+                h["currency"] = parts[6] or ""
+                h["leverage"] = parts[7] or ""
+                h["margin"] = parts[8] or ""
+                h["margin_free"] = parts[9] or ""
+                h["margin_level"] = parts[10] or ""
+                h["profit"] = parts[11] or ""
+                h["broker"] = parts[12] or ""
+                h["holder"] = parts[13] or ""
+                h["margin_mode"] = parts[14] or ""
+                h["trade_mode"] = parts[15] or ""
+            if len(parts) > 18:
+                h["trade_allowed"] = parts[16] or ""
+                h["mql_allowed"] = parts[17] or ""
+                h["account_trade_allowed"] = parts[18] or ""
+            return h
+    return {}
+
+
 def read_positions(inst: int) -> list[dict]:
     login = read_accounts().get(inst, {}).get("login", "")
     path = _own_trades_path(inst)
     if not path:
         return []
-    try:
-        raw = path.read_text(encoding="cp1252", errors="replace")
-    except OSError:
-        return []
-    head = read_header(path)
-    if not head or head.get("login") != login:
-        return []
-    return parse_trades(raw)
+    last_rows: list[dict] = []
+    for _ in range(4):
+        try:
+            raw = path.read_text(encoding="cp1252", errors="replace")
+        except OSError:
+            return []
+        head = parse_header(raw)
+        if head:
+            if head.get("login") == login:
+                rows = parse_trades(raw)
+                # The header says how many rows this write contains.  A
+                # short body is a torn read (EA mid-rewrite), so retry
+                # instead of reporting a book that is momentarily empty.
+                if not head.get("positions") or len(rows) >= head["positions"]:
+                    return rows
+                last_rows = rows
+            # A login mismatch is retried too: a terminal finishing a
+            # switch can publish one frame with the old login.  A real
+            # mismatch persists past the retries.
+        time.sleep(0.005)
+    return last_rows
 
 def _own_trades_path(inst: int):
     """This slot's OWN terminal file: slot 1 is terminal 1, slot 2 terminal 2.
@@ -278,33 +328,7 @@ class Monitor:
         same write - never a balance from one frame and positions from the
         next.
         """
-        for line in raw.splitlines():
-            parts = [p.strip() for p in line.split("\t")]
-            if parts and parts[0] == "NONE":
-                h: dict = {"positions": int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0}
-                if len(parts) > 4:
-                    h["login"] = parts[2]
-                    h["server"] = parts[3]
-                if len(parts) > 5:
-                    h["balance"] = parts[4]
-                    h["equity"] = parts[5]
-                if len(parts) > 15:
-                    h["currency"] = parts[6] or ""
-                    h["leverage"] = parts[7] or ""
-                    h["margin"] = parts[8] or ""
-                    h["margin_free"] = parts[9] or ""
-                    h["margin_level"] = parts[10] or ""
-                    h["profit"] = parts[11] or ""
-                    h["broker"] = parts[12] or ""
-                    h["holder"] = parts[13] or ""
-                    h["margin_mode"] = parts[14] or ""
-                    h["trade_mode"] = parts[15] or ""
-                if len(parts) > 18:
-                    h["trade_allowed"] = parts[16] or ""
-                    h["mql_allowed"] = parts[17] or ""
-                    h["account_trade_allowed"] = parts[18] or ""
-                return h
-        return {}
+        return parse_header(raw)
 
     def _last_good(self, status: str) -> tuple[dict, list[dict], float, str]:
         """Hold the last verified frame through a transient file miss.

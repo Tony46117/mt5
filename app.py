@@ -2201,8 +2201,17 @@ def api_close():
         if ticket:
             ok, detail = cmd.close_position(ticket)
         else:
-            ok, detail = cmd.close_all(None if symbol in ("", "ALL") else symbol,
-                                       timeout=8.0)
+            # Dispatch, do not wait for the broker.  The EA drains exec_in in
+            # one pass, so the close is flighted when the file lands; an 8 s
+            # ack wait is what made the red CLOSE button hang on a terminal
+            # that was mid-sync and then report a failure for a close that
+            # actually went through.  _close_verify_worker proves the book
+            # afterwards and re-issues anything left standing.
+            from close import close_account_now
+            res: dict = {}
+            close_account_now(account,
+                              None if symbol in ("", "ALL") else symbol, res)
+            ok, detail, _ = res.get(account, (False, "close not dispatched", 0.0))
         close_ms = (time.perf_counter() - t0) * 1000.0
         if not ticket and ok:
             # answer now (the EA already flighted the closes), then verify the

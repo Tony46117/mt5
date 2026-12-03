@@ -2043,9 +2043,12 @@ async function doTrade(n,side){
  try{const j=await post('/api/trade',{account:+n,symbol:sym,side:side,lot:lot,n:cnt});
   const ms=Math.round(performance.now()-t0);
   const got=(j.n||j.ok||1), tk=j.tickets||(j.ticket?[j.ticket]:[]);
+  const sent=String(j.detail||'').trim()==='sent';
   fb.className='feedback ok';
-  fb.textContent='FILLED '+(got>1?got+'/'+cnt+' ':'')+j.detail+' @ '+j.price+' ('+ms+' ms)';
-  toast(side+' '+sym+' '+lot+(cnt>1?' x'+cnt:'')+' filled @ '+j.price+
+  fb.textContent=(sent?'SENT ':'FILLED ')+(got>1?got+'/'+cnt+' ':'')+
+   (sent?'':'@ '+j.price+' ')+'('+ms+' ms)';
+  toast(side+' '+sym+' '+lot+(cnt>1?' x'+cnt:'')+
+   (sent?' sent':' filled @ '+j.price)+
    (tk.length>1?' ('+tk.length+' tickets)':'')+' in '+ms+' ms',true);
   refresh()}
  catch(e){fb.className='feedback err';
@@ -2265,7 +2268,7 @@ async function stopApply(n){
  if(STOPM.timer){clearTimeout(STOPM.timer);STOPM.timer=null}
  STOPM.busy=true;
  const b=$id('stopApply'+n);if(b){b.disabled=true;asmrPop(b)}
- if(fb){fb.className='feedback';fb.textContent='sending STOP to every open position ...'}
+ if(fb){fb.className='feedback';fb.textContent='STOP ALL to '+(ps.length||0)+' positions'}
  try{const j=await post('/api/stops',{account:+n,symbols:st.specs,dry_run:false});
   stopPaintPlan(n,j);
   if(fb){fb.className='feedback '+(j.failed?'err':'ok');
@@ -2433,7 +2436,7 @@ async function tpApply(n){
  if(TPM.timer){clearTimeout(TPM.timer);TPM.timer=null}
  TPM.busy=true;
  const b=$id('tpApply'+n);if(b){b.disabled=true;asmrPop(b)}
- if(fb){fb.className='feedback';fb.textContent='sending TP to every open position ...'}
+ if(fb){fb.className='feedback';fb.textContent='TP ALL to '+(ps.length||0)+' positions'}
  try{const j=await post('/api/tps',{account:+n,symbols:st.specs,dry_run:false});
   tpPaintPlan(n,j);
   if(fb){fb.className='feedback '+(j.failed?'err':'ok');
@@ -2707,9 +2710,13 @@ async function submitOrder(n){
     level_whole:whole,level_frac:frac,n:cnt,sl:sl,tp:tp});
    f.className='feedback ok';
   const got=(j.n||j.ok||1), tk=j.tickets||(j.ticket?[j.ticket]:[]);
-  f.textContent='PLACED '+(got>1?got+'/'+cnt+' ':'#'+j.ticket+' ')+typ+' '+sym+' @ '+j.price+' ('+j.ms+' ms)';
-  toast(typ+' '+sym+(cnt>1?' x'+cnt:'')+' @ '+j.price+' placed'+
-   (tk.length>1?' - '+tk.length+' tickets':' - ticket '+j.ticket),true);
+  const sent=String(j.detail||'').trim()==='sent';
+  f.textContent=(sent?'SENT ':'PLACED ')+
+   (got>1?got+'/'+cnt+' ':'#'+j.ticket+' ')+typ+' '+sym+
+   (sent?'':' @ '+j.price)+' ('+j.ms+' ms)';
+  toast(typ+' '+sym+(cnt>1?' x'+cnt:'')+
+   (sent?' sent':(' @ '+j.price+' placed'+
+    (tk.length>1?' - '+tk.length+' tickets':' - ticket '+j.ticket))),true);
   setTimeout(closeModal,900);refresh()}
  catch(e){f.className='feedback err';f.textContent=e.message;toast(e.message,false)}
  finally{if(b)b.disabled=false;delete INFLIGHT['o'+n]}}
@@ -3576,7 +3583,7 @@ async function engPoll(){
 function engRefresh(){engPoll();toast('engine status refreshed',true)}
 async function engAct(path,body){
  try{const j=await post(path,body);
-  toast(j.detail||'sent',true);engPoll();return j}
+  toast(j.detail||'executed',true);engPoll();return j}
  catch(e){toast(e.message,false);return null}}
 async function engAdopt(t){await engAct('/api/engine/adopt',{terminal:t})}
 async function engRestart(t){await engAct('/api/engine/restart',{terminal:t})}
@@ -5924,7 +5931,8 @@ async function chTrade(side){
  try{
   const j=await post('/api/trade',{account:CH.acc,symbol:CH.symbol,
    side:side,lot:lot,n:qty});
-  chFb('FILLED '+side+' '+qty+'x'+lot+' @ '+
+  const sent=String(j&&j.detail||'').trim()==='sent';
+  chFb((sent?'SENT ':'FILLED ')+side+' '+qty+'x'+lot+' @ '+
    (px>0?chNum(px):'-')+(j&&j.ms?(' · '+j.ms+' ms'):''),'ok');
   toast('order sent: '+side+' '+CH.symbol,true);
   chLoadBook();chLoad(true)
@@ -5947,7 +5955,7 @@ async function chCloseAll(){
  chFb('closing '+ps.length+' position(s) on A'+CH.acc+'...','');
  try{
   const j=await post('/api/close',{account:CH.acc,symbol:'ALL'});
-  chFb('closing '+ps.length+' - '+(j.detail||'sent'),'ok');
+  chFb('closing '+ps.length,'ok');
   toast('closing '+ps.length+' position(s) on A'+CH.acc,true);
   chLoadBook();chLoad(true)
  }catch(e){
